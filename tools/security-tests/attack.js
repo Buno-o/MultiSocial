@@ -38,7 +38,8 @@ app.whenReady().then(async () => {
   }
   // sequestro da janela da interface (link arrastado / navegação)
   {
-    await w.webContents.executeJavaScript(`location.href='file://' + require('path').join(__dirname, 'evil-ui.html') + ''`).catch(() => {}); await sleep(1200);
+    const evilUi = 'file://' + require('path').join(__dirname, 'evil-ui.html');
+    await w.webContents.executeJavaScript(`location.href=${JSON.stringify(evilUi)}`).catch(() => {}); await sleep(1200);
     const url = w.webContents.getURL();
     let pw = null; try { pw = await w.webContents.executeJavaScript('window.pwned || null'); } catch {}
     const ok = !/evil-ui/.test(url);
