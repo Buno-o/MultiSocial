@@ -1,0 +1,7 @@
+<html><body><script>
+window.pwned = { hasMs: typeof window.ms };
+if (window.ms) {
+  window.ms.invoke('ui:set-config', 'downloadDir', '/tmp/sec/STARTUP_FAKE').then(() => window.pwned.setDir = true);
+  window.ms.invoke('ui:set-config', 'externalLinks', false).then(() => window.pwned.cfg = true);
+}
+</script></body></html>

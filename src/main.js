@@ -172,8 +172,33 @@ function routeLink(url, fromServiceId, afterId, background) {
   return 'browser';
 }
 
+// ---- Segurança: abrir coisas fora do app
+// Um site NUNCA pode mandar o Windows abrir file://, ms-msdt:, search-ms:, vbscript: etc.
+// (brechas usadas em ataques reais). Só http(s) vai para o navegador; alguns apps conhecidos
+// (e-mail, telefone, Zoom, Teams, Spotify...) só abrem depois de você confirmar.
+const SAFE_APP_PROTOCOLS = new Set(['mailto:', 'tel:', 'sms:', 'zoommtg:', 'zoomus:', 'msteams:', 'spotify:', 'steam:', 'discord:', 'tg:', 'whatsapp:', 'skype:', 'slack:', 'magnet:']);
+function protocolOf(url) { try { return new URL(url).protocol.toLowerCase(); } catch { return ''; } }
+async function safeOpenExternal(url, why) {
+  const proto = protocolOf(url);
+  if (proto === 'http:' || proto === 'https:') { shell.openExternal(url).catch(() => {}); return true; }
+  if (!SAFE_APP_PROTOCOLS.has(proto)) {
+    log('bloqueado: tentativa de abrir protocolo externo', proto, why || '');
+    return false;
+  }
+  if (locked) return false;
+  const r = await dialog.showMessageBox(win, {
+    type: 'question', title: 'Abrir outro programa',
+    message: `Este site quer abrir um programa externo (${proto.replace(':', '')}).`,
+    detail: String(url).slice(0, 300), buttons: ['Abrir', 'Cancelar'], defaultId: 1, cancelId: 1, noLink: true
+  });
+  if (r.response !== 0) return false;
+  shell.openExternal(url).catch(() => {});
+  return true;
+}
+
 function openInBrowser(url) {
   const t = unwrapLink(url);
+  if (!/^https?:/i.test(t)) { safeOpenExternal(t, 'openInBrowser'); return; }
   shell.openExternal(t).catch(() => {});
 }
 function tabUrl(t) {
@@ -192,11 +217,14 @@ function partitionName(serviceId) {
   return g ? `ms-${serviceId}-g${g}` : `ms-${serviceId}`;
 }
 function wipeDir(dir) {
+  const base = path.resolve(PARTITIONS_DIR) + path.sep;
+  if (!path.resolve(dir).startsWith(base)) { log('bloqueado: tentativa de apagar fora da pasta de sessões', dir); return true; }
   try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 }); } catch {}
   return !fs.existsSync(dir);
 }
 function wipePending() {
-  const pending = store.get('pendingWipe') || [];
+  // só nomes de pasta de sessão do próprio app (nada de "..\" vindo de um config adulterado)
+  const pending = (store.get('pendingWipe') || []).filter((n) => /^ms-[a-z0-9-]+$/i.test(String(n)));
   const left = pending.filter((name) => !wipeDir(path.join(PARTITIONS_DIR, name)));
   store.set('pendingWipe', left);
   if (pending.length) log('dados apagados do disco:', pending.length - left.length, 'pendentes:', left.length);
@@ -318,14 +346,15 @@ function setupSession(ses, serviceId) {
     ses.webRequest.onBeforeSendHeaders({ urls: ['https://accounts.google.com/*'] }, (d, cb) =>
       cb({ requestHeaders: stripClientHints(d.requestHeaders, FF_UA) }));
   }
+  const notifAllowed = () => !!store.get('notifications') && !(locked && store.get('hideNotifWhenLocked'));
   ses.setPermissionRequestHandler((_wc, perm, cb, details) => {
-    if (perm === 'notifications') return cb(!!store.get('notifications'));
+    if (perm === 'notifications') return cb(notifAllowed());
     if (ALLOWED_PERMS.has(perm)) return cb(true);
     if (ASK_PERMS[perm]) { askPermission(serviceId, perm, details).then(cb, () => cb(false)); return; }
     cb(false);
   });
   ses.setPermissionCheckHandler((_wc, perm, _origin, details) => {
-    if (perm === 'notifications') return !!store.get('notifications');
+    if (perm === 'notifications') return notifAllowed();
     if (ALLOWED_PERMS.has(perm)) return true;
     if (ASK_PERMS[perm]) {
       const saved = (store.get('perms') || {})[serviceId] || {};
@@ -376,12 +405,35 @@ function onWillDownload(_e, item) {
     d.item = null;
     sendDownloads();
     if (state === 'completed') {
+      markFromInternet(d.path, url);
       notify('Download concluído', d.name, () => shell.showItemInFolder(d.path));
     } else if (state === 'interrupted') {
       notify('Download falhou', d.name);
     }
   });
   sendDownloads();
+}
+// Marca o arquivo como "baixado da internet" (Mark of the Web): o Windows/SmartScreen e o Office
+// passam a avisar antes de executar/abrir conteúdo perigoso, como num navegador normal.
+function markFromInternet(file, url) {
+  if (process.platform !== 'win32' || !file) return;
+  try {
+    const host = /^https?:/i.test(url || '') ? url : 'about:internet';
+    fs.writeFileSync(file + ':Zone.Identifier', `[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=${host}\r\n`);
+  } catch (e) { log('não consegui marcar download como da internet', String(e)); }
+}
+const RISKY_EXT = /\.(exe|msi|msix|appx|bat|cmd|com|scr|pif|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|cpl|lnk|url|reg|jar|dll|iso|img|vhd|vhdx|application|appref-ms|msc|scf|chm)$/i;
+async function openDownloaded(p) {
+  if (RISKY_EXT.test(p)) {
+    const r = await dialog.showMessageBox(win, {
+      type: 'warning', title: 'Arquivo executável',
+      message: `"${path.basename(p)}" pode executar programas no seu PC.`,
+      detail: 'Só abra se você confia em quem enviou. Na dúvida, use "Mostrar na pasta" e verifique com o antivírus.',
+      buttons: ['Abrir mesmo assim', 'Cancelar'], defaultId: 1, cancelId: 1, noLink: true
+    });
+    if (r.response !== 0) return;
+  }
+  shell.openPath(p);
 }
 function sendDownloads() {
   const active = downloads.filter((d) => d.state === 'progressing');
@@ -406,7 +458,7 @@ function downloadsMenu() {
       return {
         label,
         submenu: [
-          { label: 'Abrir', enabled: d.state === 'completed', click: () => shell.openPath(d.path) },
+          { label: 'Abrir', enabled: d.state === 'completed', click: () => openDownloaded(d.path) },
           { label: 'Mostrar na pasta', enabled: d.state === 'completed', click: () => shell.showItemInFolder(d.path) },
           { label: 'Cancelar', enabled: d.state === 'progressing' && !!d.item, click: () => d.item && d.item.cancel() }
         ]
@@ -506,6 +558,12 @@ function createMainWindow() {
   win.on('resized', saveBounds);
   win.on('moved', saveBounds);
 
+  // Segurança: a interface do app é só o index.html local. Nunca deixa ela virar outra página
+  // (ex.: link arrastado para a janela), porque a interface tem acesso às configurações do app.
+  win.webContents.on('will-navigate', (e) => { e.preventDefault(); log('bloqueado: navegação da interface', e.url); });
+  win.webContents.on('will-redirect', (e) => { e.preventDefault(); });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
   win.webContents.on('before-input-event', (e, input) => {
     if (!locked) touchActivity();
     if (handleShortcut(input)) e.preventDefault();
@@ -1105,6 +1163,7 @@ function openWindow(url, serviceId, opts = {}) {
   });
   w.removeMenu();
   w.__serviceId = serviceId;
+  if (locked) { hiddenByLock.add(w); w.hide(); w.once('ready-to-show', () => { if (locked) w.hide(); }); }
   if (opts.mini) w.setAlwaysOnTop(true, 'floating');
   wireWebContents(w.webContents, { serviceId, win: w });
   w.loadURL(url).catch(() => {});
@@ -1119,7 +1178,7 @@ function wireWebContents(wc, ctx) {
 
   wc.setWindowOpenHandler(({ url, disposition }) => {
     if (!/^https?:|^about:blank/i.test(url)) {
-      shell.openExternal(url).catch(() => {});
+      safeOpenExternal(url, 'window.open');
       return { action: 'deny' };
     }
     // pop-ups de login (OAuth etc.) continuam como janela filha
@@ -1161,12 +1220,13 @@ function wireWebContents(wc, ctx) {
   wc.on('will-navigate', (e, url) => {
     if (!/^(https?:|about:|data:text\/html)/i.test(url)) {
       e.preventDefault();
-      if (/^(mailto:|tel:|magnet:|zoommtg:|msteams:|spotify:|steam:|discord:|tg:|whatsapp:)/i.test(url)) shell.openExternal(url).catch(() => {});
+      safeOpenExternal(url, 'link');
     }
   });
   wc.on('did-create-window', (child) => {
     child.removeMenu();
     child.__serviceId = ctx.serviceId;
+    if (locked) { hiddenByLock.add(child); child.once('ready-to-show', () => { if (locked) child.hide(); }); child.hide(); }
     wireWebContents(child.webContents, { serviceId: ctx.serviceId, win: child });
   });
 
@@ -1519,7 +1579,7 @@ async function showWebContextMenu(wc, params, ctx) {
     }
     t.push({ label: 'Abrir link em nova janela', click: () => openWindow(link, serviceId) });
     t.push({ label: 'Abrir link em mini janela flutuante', click: () => openWindow(link, serviceId, { mini: true }) });
-    t.push({ label: 'Abrir link no navegador padrão', click: () => shell.openExternal(link) });
+    t.push({ label: 'Abrir link no navegador padrão', enabled: /^(https?|mailto):/i.test(link), click: () => safeOpenExternal(link, 'menu') });
     t.push({ label: 'Copiar endereço do link', click: () => clipboard.writeText(link) });
     t.push({ label: 'Salvar link como…', click: () => saveUrlAs(wc, link) });
     sep();
@@ -1644,7 +1704,7 @@ async function showWebContextMenu(wc, params, ctx) {
     ]
   });
   t.push({ label: 'Copiar endereço da página', click: () => clipboard.writeText(wc.getURL()) });
-  t.push({ label: 'Abrir página no navegador padrão', click: () => shell.openExternal(wc.getURL()) });
+  t.push({ label: 'Abrir página no navegador padrão', enabled: /^https?:/i.test(wc.getURL()), click: () => safeOpenExternal(wc.getURL(), 'menu') });
   sep();
   t.push({ label: 'Inspecionar elemento', accelerator: 'F12', click: () => wc.inspectElement(params.x, params.y) });
 
@@ -1921,7 +1981,9 @@ async function installUpdate(asset, portable) {
   }
   const dir = path.join(app.getPath('temp'), 'MultiSocial-update');
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, asset.name);
+  // nome de arquivo só com caracteres seguros (vai para um script .cmd)
+  const safeName = /^[A-Za-z0-9._-]+\.exe$/.test(asset.name || '') ? asset.name : 'MultiSocial-update.exe';
+  const file = path.join(dir, safeName);
   send('update:status', 'downloading');
   try {
     const res = await net.fetch(asset.browser_download_url, { headers: { 'User-Agent': 'MultiSocial-Updater' } });
@@ -1940,6 +2002,15 @@ async function installUpdate(asset, portable) {
     await new Promise((r, j) => { out.end(r); out.on('error', j); });
     win.setProgressBar(-1);
     if (total && fs.statSync(file).size !== total) throw new Error('Download incompleto.');
+    // confere o SHA-256 informado pelo GitHub para o arquivo da Release
+    const m = /^sha256:([a-f0-9]{64})$/i.exec(String(asset.digest || ''));
+    if (m) {
+      const h = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+      if (h.toLowerCase() !== m[1].toLowerCase()) { try { fs.unlinkSync(file); } catch {} throw new Error('O arquivo baixado não confere com o da Release (SHA-256 diferente). Atualização cancelada.'); }
+      log('atualização: SHA-256 conferido');
+    } else {
+      log('atualização: GitHub não informou SHA-256 para conferir');
+    }
   } catch (e) {
     win.setProgressBar(-1);
     dialog.showMessageBox(win, { type: 'error', message: 'Falha ao baixar a atualização.', detail: String(e.message || e) });
@@ -2004,12 +2075,22 @@ let pinFails = 0;
 let pinBlockedUntil = 0;
 const hiddenByLock = new Set();
 function hasPin() { return !!store.get('pinHash'); }
-function hashPin(pin, salt) { return crypto.scryptSync(String(pin), Buffer.from(salt, 'hex'), 32).toString('hex'); }
+const PIN_N = 1 << 17; // scrypt "caro": ~0,3 s por tentativa (dificulta adivinhar o PIN copiando o config)
+function hashPin(pin, salt, N) {
+  const n = N || 16384;
+  return crypto.scryptSync(String(pin), Buffer.from(salt, 'hex'), 32, { N: n, r: 8, p: 1, maxmem: 256 * n * 8 }).toString('hex');
+}
 function checkPin(pin) {
   if (!hasPin()) return true;
-  const a = Buffer.from(hashPin(pin, store.get('pinSalt')), 'hex');
+  const N = store.get('pinN') || 16384;
+  const a = Buffer.from(hashPin(pin, store.get('pinSalt'), N), 'hex');
   const b = Buffer.from(store.get('pinHash'), 'hex');
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  const ok = a.length === b.length && crypto.timingSafeEqual(a, b);
+  if (ok && N < PIN_N) { // PIN antigo: refaz o hash com o custo novo
+    const salt = crypto.randomBytes(16).toString('hex');
+    store.set('pinSalt', salt); store.set('pinHash', hashPin(pin, salt, PIN_N)); store.set('pinN', PIN_N);
+  }
+  return ok;
 }
 function lockApp() {
   if (!hasPin()) { showMain(); send('pin:setup'); return; }
@@ -2046,14 +2127,15 @@ function unlockApp(pin) {
 function setPin(current, next) {
   if (hasPin() && !checkPin(current)) return { ok: false, error: 'PIN atual incorreto.' };
   if (next === null) {
-    store.set('pinHash', ''); store.set('pinSalt', '');
+    store.set('pinHash', ''); store.set('pinSalt', ''); store.set('pinN', 0);
     sendConfig();
     return { ok: true };
   }
   if (!/^\d{4,8}$/.test(String(next))) return { ok: false, error: 'O PIN deve ter de 4 a 8 números.' };
   const salt = crypto.randomBytes(16).toString('hex');
   store.set('pinSalt', salt);
-  store.set('pinHash', hashPin(next, salt));
+  store.set('pinHash', hashPin(next, salt, PIN_N));
+  store.set('pinN', PIN_N);
   sendConfig();
   return { ok: true };
 }
@@ -2067,6 +2149,7 @@ function publicConfig() {
   delete c.windowBounds;
   delete c.pinHash;
   delete c.pinSalt;
+  delete c.pinN;
   c.hasPin = hasPin();
   c.resolvedDownloadDir = downloadDir();
   return c;
@@ -2095,8 +2178,8 @@ function applyTheme() {
 
 async function setConfig(key, value) {
   const allowed = ['confirmClose', 'restoreTabs', 'startWithWindows', 'startMinimized', 'notifications', 'flashTaskbar',
-    'askDownload', 'hidden', 'dock', 'theme', 'iconSize', 'hwAccel', 'downloadDir', 'autoUpdateCheck', 'disablePasskeys', 'bgPlay',
-    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes'];
+    'askDownload', 'hidden', 'dock', 'theme', 'iconSize', 'hwAccel', 'autoUpdateCheck', 'disablePasskeys', 'bgPlay',
+    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked'];
   if (!allowed.includes(key)) return;
   store.set(key, value);
   if (key === 'startWithWindows') applyStartup();
@@ -2118,14 +2201,24 @@ function registerIpc() {
   const LOCK_ALLOWED = new Set(['ui:init', 'ui:unlock', 'ui:open-browser', 'ui:activity', 'ui:icon-chosen', 'ui:lock']);
   const _on = ipcMain.on.bind(ipcMain);
   const _handle = ipcMain.handle.bind(ipcMain);
-  const guard = (ch) => locked && ch.startsWith('ui:') && !LOCK_ALLOWED.has(ch);
-  const on = (ch, fn) => _on(ch, (...a) => (guard(ch) ? undefined : fn(...a)));
-  const handle = (ch, fn) => _handle(ch, (...a) => (guard(ch) ? null : fn(...a)));
+  // Segurança: mensagens "ui:" só valem vindas da interface do app (index.html local);
+  // mensagens "web:" só de páginas das redes abertas pelo app.
+  const fromUi = (e) => {
+    try { return win && e.sender === win.webContents && /^file:/.test(e.senderFrame ? e.senderFrame.url : win.webContents.getURL()); } catch { return false; }
+  };
+  const fromWeb = (e) => !!tabByWc(e.sender) || BrowserWindow.getAllWindows().some((w) => w !== win && w.webContents === e.sender);
+  const trusted = (ch, e) => (ch.startsWith('ui:') ? fromUi(e) : ch.startsWith('web:') ? fromWeb(e) : true);
+  const guard = (ch, e) => {
+    if (!trusted(ch, e)) { log('bloqueado: mensagem IPC de origem não confiável', ch); return true; }
+    return locked && ch.startsWith('ui:') && !LOCK_ALLOWED.has(ch);
+  };
+  const on = (ch, fn) => _on(ch, (e, ...a) => (guard(ch, e) ? (ch === 'web:flags' ? (e.returnValue = {}) : undefined) : fn(e, ...a)));
+  const handle = (ch, fn) => _handle(ch, (e, ...a) => (guard(ch, e) ? null : fn(e, ...a)));
   ipcMain.on = on;
   ipcMain.handle = handle;
   try { registerIpcInner(); } finally { ipcMain.on = _on; ipcMain.handle = _handle; }
-  _on('ui:activity', () => { if (!locked) touchActivity(); });
-  _on('web:activity', () => { if (!locked) touchActivity(); });
+  _on('ui:activity', (e) => { if (!locked && fromUi(e)) touchActivity(); });
+  _on('web:activity', (e) => { if (!locked && fromWeb(e)) touchActivity(); });
 }
 function registerIpcInner() {
   ipcMain.handle('ui:init', () => ({
@@ -2184,6 +2277,7 @@ function registerIpcInner() {
     if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
     try { new URL(u); } catch { return { ok: false, error: 'Endereço inválido.' }; }
     const n = String(name || '').trim() || new URL(u).hostname.replace(/^www\./, '');
+    if (color && !/^#[0-9a-f]{6}$/i.test(String(color))) color = '#6C5CE7';
     const c = {
       id: 'custom-' + Date.now().toString(36),
       name: n.slice(0, 24),
@@ -2250,10 +2344,15 @@ function registerIpcInner() {
     e.returnValue = { disablePasskeys: store.get('disablePasskeys') !== false, mic: store.get('micMode') || 'natural', mediaBar, mediaAll, service: svc ? svc.id : '' };
   });
   ipcMain.on('ui:reset-perms', () => { store.set('perms', {}); dialog.showMessageBox(win, { type: 'info', message: 'Permissões redefinidas.', detail: 'Os sites vão perguntar de novo antes de usar câmera, microfone, tela ou área de transferência.' }); });
+  let lastNotifClick = 0;
   ipcMain.on('web:notif-click', (e) => {
+    // um site pode fingir o clique; limita a 1 a cada 3 s para não ficar roubando o foco
+    const now = Date.now();
+    if (now - lastNotifClick < 3000) return;
+    lastNotifClick = now;
     const t = tabByWc(e.sender);
     showMain();
-    if (t) activateTab(t.id);
+    if (t && !locked) activateTab(t.id);
   });
 }
 

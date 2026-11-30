@@ -424,7 +424,7 @@ function showAddModal() {
 
 // ------------------------------------------------------------------ Configurações
 const NUM_KEYS = new Set(['suspendMinutes', 'autoLockMinutes']);
-const SETTING_KEYS = ['mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'disablePasskeys', 'autoUpdateCheck', 'confirmClose', 'startWithWindows', 'startMinimized', 'restoreTabs', 'notifications', 'flashTaskbar', 'askDownload', 'theme', 'iconSize', 'hwAccel'];
+const SETTING_KEYS = ['mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'lockOnStart', 'lockOnHide', 'hideNotifWhenLocked', 'autoLockMinutes', 'disablePasskeys', 'autoUpdateCheck', 'confirmClose', 'startWithWindows', 'startMinimized', 'restoreTabs', 'notifications', 'flashTaskbar', 'askDownload', 'theme', 'iconSize', 'hwAccel'];
 function renderSettings() {
   for (const k of SETTING_KEYS) {
     const input = document.getElementById('set-' + k);
@@ -663,3 +663,7 @@ ms.on('downloads', (d) => {
   const ping = () => { const n = Date.now(); if (n - last > 5000) { last = n; ms.send('ui:activity'); } };
   for (const ev of ['pointermove', 'pointerdown', 'wheel', 'keydown']) window.addEventListener(ev, ping, { passive: true, capture: true });
 })();
+
+// Segurança: soltar um arquivo/link na janela não pode abrir nada
+window.addEventListener('dragover', (e) => { if (!dragSvc && dragId == null) { e.preventDefault(); e.dataTransfer.dropEffect = 'none'; } });
+window.addEventListener('drop', (e) => { if (!dragSvc && dragId == null) e.preventDefault(); });
