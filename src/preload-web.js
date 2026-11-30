@@ -42,6 +42,31 @@ if (flags.mic && flags.mic !== 'site') {
   } catch (e) { /* ignora */ }
 }
 
+// Anti-avalanche de alert()/confirm()/prompt(): um site não pode prender o app abrindo diálogos sem parar.
+// Depois de 3 diálogos em 10 s, os seguintes (por 30 s) são ignorados.
+try {
+  webFrame.executeJavaScript(`(() => {
+    try {
+      const times = []; let muteUntil = 0;
+      const wrap = (name, fallback) => {
+        const orig = window[name];
+        if (typeof orig !== 'function' || orig.__ms) return;
+        const f = function () {
+          const now = Date.now();
+          if (now < muteUntil) return fallback;
+          while (times.length && now - times[0] > 10000) times.shift();
+          times.push(now);
+          if (times.length > 3) { muteUntil = now + 30000; return fallback; }
+          return orig.apply(window, arguments);
+        };
+        f.__ms = true;
+        window[name] = f;
+      };
+      wrap('alert', undefined); wrap('confirm', false); wrap('prompt', null);
+    } catch (e) {}
+  })();`);
+} catch (e) { /* ignora */ }
+
 // Bloqueia chaves de acesso (passkeys/WebAuthn): evita o popup "Segurança do Windows"
 // pedindo pendrive/chave USB e faz Google e outros sites irem direto para a senha.
 if (flags.disablePasskeys) {

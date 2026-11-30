@@ -22,6 +22,13 @@ if (!cfg.hwAccel) app.disableHardwareAcceleration();
 if (cfg.micDriverProcessing !== false) app.commandLine.appendSwitch('disable-features', 'WASAPIRawAudioCapture');
 app.setAppUserModelId('com.buno.multisocial');
 
+// Segurança: --remote-debugging-port/--inspect deixariam outro programa controlar o app e ler as
+// sessões. O MultiSocial se recusa a abrir assim.
+if (app.isPackaged && ['remote-debugging-port', 'remote-debugging-pipe', 'remote-debugging-address', 'inspect', 'inspect-brk', 'remote-allow-origins'].some((sw) => app.commandLine.hasSwitch(sw))) {
+  console.error('MultiSocial: opções de depuração não são permitidas.');
+  app.exit(1);
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
@@ -58,6 +65,7 @@ let findOpen = false;
 let fullscreenTab = null;
 const closedStack = [];
 const pendingSaveAs = new Set();
+const pendingQuick = new Set(); // downloads pedidos pelo menu do app (não contam no limite)
 const downloads = [];
 let dlCounter = 0;
 
@@ -160,7 +168,32 @@ function ownerOf(url, fromServiceId) {
   return best;
 }
 // Abre um link que saiu de uma rede: rede cadastrada -> nova aba no app; externo -> navegador padrão
-function routeLink(url, fromServiceId, afterId, background) {
+// ---- Anti-avalanche: um site não pode abrir dezenas de abas, janelas, guias no navegador ou
+// downloads de uma vez. Cliques normais ficam bem abaixo destes limites.
+const rateBuckets = new Map();
+const rateWarned = new Map();
+function rateAllow(wc, kind, max, windowMs) {
+  const key = (wc && !wc.isDestroyed() ? wc.id : 0) + ':' + kind;
+  const now = Date.now();
+  const list = (rateBuckets.get(key) || []).filter((t) => now - t < windowMs);
+  if (list.length >= max) {
+    rateBuckets.set(key, list);
+    const last = rateWarned.get(key) || 0;
+    if (now - last > 15000) {
+      rateWarned.set(key, now);
+      log('bloqueado: excesso de aberturas automáticas', kind);
+      const what = { popup: 'janelas pop-up', open: 'abas e links', download: 'downloads' }[kind] || kind;
+      notify('MultiSocial bloqueou excesso de ' + what, 'Um site tentou abrir muitas ' + what + ' de uma vez. As extras foram bloqueadas.');
+    }
+    return false;
+  }
+  list.push(now);
+  rateBuckets.set(key, list);
+  return true;
+}
+
+function routeLink(url, fromServiceId, afterId, background, srcWc) {
+  if (srcWc && !rateAllow(srcWc, 'open', 5, 5000)) return 'blocked';
   const real = unwrapLink(url);
   const owner = ownerOf(real, fromServiceId);
   if (owner) {
@@ -351,6 +384,7 @@ function setupSession(ses, serviceId) {
     if (perm === 'notifications') return cb(notifAllowed());
     if (ALLOWED_PERMS.has(perm)) return cb(true);
     if (ASK_PERMS[perm]) { askPermission(serviceId, perm, details).then(cb, () => cb(false)); return; }
+    log('permissão negada', serviceId, perm);
     cb(false);
   });
   ses.setPermissionCheckHandler((_wc, perm, _origin, details) => {
@@ -378,8 +412,11 @@ function setupSession(ses, serviceId) {
 // ---------------------------------------------------------------------------
 // Downloads
 // ---------------------------------------------------------------------------
-function onWillDownload(_e, item) {
+function onWillDownload(_e, item, srcWc) {
   const url = item.getURL();
+  const fromMenu = pendingSaveAs.has(url) || pendingQuick.has(url);
+  if (!fromMenu && srcWc && !rateAllow(srcWc, 'download', 6, 20000)) { item.cancel(); return; }
+  pendingQuick.delete(url);
   const ask = pendingSaveAs.has(url) || store.get('askDownload');
   pendingSaveAs.delete(url);
   const name = item.getFilename();
@@ -1183,15 +1220,18 @@ function wireWebContents(wc, ctx) {
     }
     // pop-ups de login (OAuth etc.) continuam como janela filha
     if (disposition === 'new-window' && (isInternal(ctx.serviceId, url) || /^about:blank/i.test(url))) {
+      if (!rateAllow(wc, 'popup', 3, 10000)) return { action: 'deny' };
       return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: ICON, width: 620, height: 760 } };
     }
     if (store.get('externalLinks') !== false) {
-      routeLink(url, ctx.serviceId, tab ? tab.id : undefined, disposition === 'background-tab');
+      routeLink(url, ctx.serviceId, tab ? tab.id : undefined, disposition === 'background-tab', wc);
       return { action: 'deny' };
     }
     if (disposition === 'new-window') {
+      if (!rateAllow(wc, 'popup', 3, 10000)) return { action: 'deny' };
       return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: ICON, width: 620, height: 760 } };
     }
+    if (!rateAllow(wc, 'open', 5, 5000)) return { action: 'deny' };
     if (tab) createServiceTab(ctx.serviceId, url, { activate: disposition !== 'background-tab', afterId: tab.id });
     else openWindow(url, ctx.serviceId);
     return { action: 'deny' };
@@ -1202,11 +1242,11 @@ function wireWebContents(wc, ctx) {
     if (!/^https?:/i.test(url)) return;
     if (isInternal(ctx.serviceId, url)) {
       const real = unwrapLink(url);
-      if (real !== url && !isInternal(ctx.serviceId, real)) { e.preventDefault(); routeLink(real, ctx.serviceId, tab ? tab.id : undefined); }
+      if (real !== url && !isInternal(ctx.serviceId, real)) { e.preventDefault(); routeLink(real, ctx.serviceId, tab ? tab.id : undefined, false, wc); }
       return;
     }
     e.preventDefault();
-    routeLink(url, ctx.serviceId, tab ? tab.id : undefined);
+    routeLink(url, ctx.serviceId, tab ? tab.id : undefined, false, wc);
   };
   wc.on('will-navigate', (e) => leaving(e, e.url, e.isMainFrame));
   wc.on('will-redirect', (e) => { if (e.isMainFrame && !e.isSameDocument) leaving(e, e.url, true); });
@@ -1217,6 +1257,8 @@ function wireWebContents(wc, ctx) {
   wc.on('did-navigate-in-page', pushNav);
   wc.on('dom-ready', pushNav);
   wc.on('will-attach-webview', (e) => e.preventDefault());
+  // um site não pode impedir de fechar a aba/janela ("Deseja sair desta página?")
+  wc.on('will-prevent-unload', (e) => e.preventDefault());
   wc.on('will-navigate', (e, url) => {
     if (!/^(https?:|about:|data:text\/html)/i.test(url)) {
       e.preventDefault();
@@ -1572,25 +1614,28 @@ async function showWebContextMenu(wc, params, ctx) {
   }
 
   // Link
-  if (params.linkURL) {
+  if (params.linkURL && /^(https?|mailto):/i.test(params.linkURL)) {
     const link = params.linkURL;
     if (ctx.tab) {
       t.push({ label: 'Abrir link em nova aba', click: () => createServiceTab(serviceId, link, { activate: true, afterId: ctx.tab.id }) });
     }
     t.push({ label: 'Abrir link em nova janela', click: () => openWindow(link, serviceId) });
     t.push({ label: 'Abrir link em mini janela flutuante', click: () => openWindow(link, serviceId, { mini: true }) });
-    t.push({ label: 'Abrir link no navegador padrão', enabled: /^(https?|mailto):/i.test(link), click: () => safeOpenExternal(link, 'menu') });
+    t.push({ label: 'Abrir link no navegador padrão', click: () => safeOpenExternal(link, 'menu') });
     t.push({ label: 'Copiar endereço do link', click: () => clipboard.writeText(link) });
     t.push({ label: 'Salvar link como…', click: () => saveUrlAs(wc, link) });
     sep();
   }
 
-  // Imagem
-  const imgUrl = (params.mediaType === 'image' && params.srcURL) ? params.srcURL : probe.img;
+  // Imagem (o endereço vem da página: só aceita http(s), blob: e data:image)
+  const okMedia = (u) => typeof u === 'string' && /^(https?:|blob:|data:image\/)/i.test(u);
+  let imgUrl = (params.mediaType === 'image' && params.srcURL) ? params.srcURL : probe.img;
+  if (!okMedia(imgUrl)) imgUrl = null;
+  if (probe.video && !okMedia(probe.video.src)) probe.video.src = '';
   if (imgUrl && !probe.video) {
     if (ctx.tab) t.push({ label: 'Abrir imagem em nova aba', click: () => createServiceTab(serviceId, imgUrl, { afterId: ctx.tab.id }) });
     t.push({ label: 'Salvar imagem como…', click: () => saveUrlAs(wc, imgUrl) });
-    t.push({ label: 'Salvar imagem (rápido)', click: () => wc.downloadURL(imgUrl) });
+    t.push({ label: 'Salvar imagem (rápido)', click: () => { pendingQuick.add(imgUrl); wc.downloadURL(imgUrl); } });
     t.push({ label: 'Copiar imagem', click: () => copyImageFromUrl(wc, imgUrl, params.x, params.y) });
     t.push({ label: 'Copiar endereço da imagem', click: () => clipboard.writeText(imgUrl) });
     sep();

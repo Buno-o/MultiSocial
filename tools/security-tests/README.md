@@ -29,3 +29,25 @@ e executar com um config que tenha o site `custom-evil` apontando para `evil-tab
 ```
 MS_SELFTEST=1 xvfb-run -a node_modules/electron/dist/electron --no-sandbox --user-data-dir=/tmp/mstest --require tools/security-tests/attack.js .
 ```
+
+## Segunda bateria (v1.9.1)
+
+`attack2.js` + `evil2.html` (site com iframe, `onbeforeunload` e avalanches). Usa um config com `custom-evil` apontando para `evil2.html` e o gancho de teste com mais funções:
+
+```js
+if (process.env.MS_SELFTEST) global.__ms = { win: () => win, openService, tabs: () => tabs, setPin, lockApp, unlockApp, store, closeTab, activateTab, installUpdate, openSettingsTab };
+```
+
+| Teste | Ataque |
+|---|---|
+| B01–B03 | pop-ups e iframes para `search-ms:`, `file://` e `data:text/html` |
+| B05/B06 | câmera e área de transferência sem permissão |
+| B09 | 1.800 mensagens IPC malformadas (crash, prototype pollution, config corrompida) |
+| B23 | atualização vinda de servidor falso ou com SHA-256 diferente |
+| B25 | cookie de uma rede visível em outra |
+| B27 | navegar com Tab até controles atrás da tela de bloqueio |
+| B30 | `onbeforeunload` impedindo fechar a aba |
+| B31 | avalanche de `alert()`/`confirm()`/`prompt()` |
+| B32–B35 | avalanche de pop-ups, abas, guias no navegador e downloads automáticos |
+
+Testes do executável empacotado (`npx electron-builder --linux dir`): `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS=--require`, `--inspect`, `--remote-debugging-port` e `--require` — todos recusados.

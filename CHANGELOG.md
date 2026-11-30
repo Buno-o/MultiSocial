@@ -1,3 +1,14 @@
+## Novidades da v1.9.1 — segunda bateria de segurança
+
+Uma segunda rodada com 21 ataques novos encontrou 6 falhas (todas de gravidade baixa a média, nenhuma rouba dados). Todas corrigidas:
+
+- **Avalanche de pop-ups, abas, guias e downloads**: um site podia abrir dezenas de janelas, abas no app, guias no seu navegador ou baixar vários arquivos de uma vez. Agora há limites (5 abas/guias a cada 5 s, 3 pop-ups a cada 10 s, 6 downloads automáticos a cada 20 s) e o app avisa quando bloqueia.
+- **Avalanche de alertas**: sites não conseguem mais travar a aba com `alert()`/`confirm()`/`prompt()` em sequência (máximo 3 a cada 10 s).
+- **Tela de bloqueio**: não dá mais para chegar nos botões escondidos atrás do PIN usando a tecla Tab.
+- **Fechar aba**: sites não conseguem impedir que a aba feche com o aviso "Sair do site?".
+- **Menu do botão direito**: salvar imagem/vídeo e abrir link só aceitam endereços normais (http/https), nunca `file:` ou `javascript:`.
+- **Modo depuração**: o executável se recusa a abrir com opções de depuração remota (`--remote-debugging-port`, `--inspect`), que deixariam outro programa controlar suas sessões logadas.
+
 ## Novidades da v1.9.0 — auditoria de segurança
 
 Corrigidas as falhas encontradas em uma auditoria com 19 ataques de teste (todos bloqueados agora):

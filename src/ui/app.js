@@ -576,6 +576,12 @@ ms.on('pin:setup', () => { ms.send('ui:open-settings'); setTimeout(showPinModal,
 function setLocked(on) {
   $('#lockscreen').classList.toggle('hidden', !on);
   document.body.classList.toggle('locked', !!on);
+  // nada atrás da tela de bloqueio recebe foco/teclado (só o campo do PIN e o atalho do navegador)
+  for (const sel of ['#home', '#settings', '#web-bg', '#findbar', '#tabs', '#home-tab', '#new-tab', '#lock-btn', '#mobile-btn', '#nav', '#dl-btn', '#settings-btn']) {
+    const n = document.querySelector(sel);
+    if (n) n.inert = !!on;
+  }
+  document.querySelectorAll('.modal-back').forEach((m) => { m.inert = !!on; });
   document.querySelectorAll('.modal-back').forEach((m) => m.remove());
   if (on) { $('#unlock-pin').value = ''; $('#unlock-error').textContent = ''; setTimeout(() => $('#unlock-pin').focus(), 50); }
 }
