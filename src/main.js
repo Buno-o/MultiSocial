@@ -405,9 +405,40 @@ function setupSession(ses, serviceId) {
     const sources = await desktopCapturer.getSources({ types: ['screen'] });
     cb(sources[0] ? { video: sources[0] } : {});
   });
-  try { ses.setSpellCheckerLanguages(['pt-BR', 'en-US']); } catch {}
+  applySpell(ses);
   ses.on('will-download', onWillDownload);
 }
+
+// ---------------------------------------------------------------------------
+// Corretor ortográfico (português do Brasil, dicionário embutido)
+// ---------------------------------------------------------------------------
+const spellSessions = new Set();
+// O Chromium baixa o dicionário da internet na primeira vez; se o download falha, o
+// corretor fica sem português. Por isso o app já traz o pt-BR e o coloca na pasta certa.
+function installDictionary() {
+  try {
+    const src = path.join(__dirname, 'dict', 'pt-BR.bdic');
+    const dir = path.join(app.getPath('userData'), 'Dictionaries');
+    const dest = path.join(dir, 'pt-BR-3-0.bdic');
+    const data = fs.readFileSync(src);
+    let same = false;
+    try { same = fs.statSync(dest).size === data.length; } catch {}
+    if (!same) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(dest, data); log('dicionário pt-BR instalado'); }
+  } catch (e) { log('falha ao instalar dicionário', e && e.message); }
+}
+function spellLanguages() {
+  const m = store.get('spellLang') || 'pt';
+  return m === 'off' ? [] : m === 'pt-en' ? ['pt-BR', 'en-US'] : ['pt-BR'];
+}
+function applySpell(ses) {
+  spellSessions.add(ses);
+  try {
+    const langs = spellLanguages();
+    ses.setSpellCheckerEnabled(langs.length > 0);
+    if (langs.length) ses.setSpellCheckerLanguages(langs);
+  } catch {}
+}
+function applySpellAll() { for (const ses of spellSessions) applySpell(ses); }
 
 // ---------------------------------------------------------------------------
 // Downloads
@@ -2224,9 +2255,11 @@ function applyTheme() {
 async function setConfig(key, value) {
   const allowed = ['confirmClose', 'restoreTabs', 'startWithWindows', 'startMinimized', 'notifications', 'flashTaskbar',
     'askDownload', 'hidden', 'dock', 'theme', 'iconSize', 'hwAccel', 'autoUpdateCheck', 'disablePasskeys', 'bgPlay',
-    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked'];
+    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'spellLang'];
   if (!allowed.includes(key)) return;
+  if (key === 'spellLang' && !['pt', 'pt-en', 'off'].includes(value)) return;
   store.set(key, value);
+  if (key === 'spellLang') applySpellAll();
   if (key === 'startWithWindows') applyStartup();
   if (key === 'theme') applyTheme();
   if (key === 'hwAccel' || key === 'micDriverProcessing') {
@@ -2410,6 +2443,8 @@ app.on('window-all-closed', () => { if (quitting) app.quit(); });
 
 app.whenReady().then(() => {
   wipePending();
+  installDictionary();
+  applySpell(session.defaultSession);
   Menu.setApplicationMenu(null);
   registerIpc();
   createMainWindow();

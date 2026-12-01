@@ -1,3 +1,9 @@
+## Novidades da v1.9.2 — corretor ortográfico em português
+
+- O corretor ortográfico agora é **português do Brasil** em todas as redes (antes podia ficar só em inglês quando o Windows não conseguia baixar o dicionário).
+- O dicionário pt-BR já vem dentro do app: funciona na primeira abertura, sem precisar baixar nada.
+- Nova opção em Configurações → Corretor ortográfico: Português (Brasil), Português + Inglês ou Desligado.
+
 ## Novidades da v1.9.1 — segunda bateria de segurança
 
 Uma segunda rodada com 21 ataques novos encontrou 6 falhas (todas de gravidade baixa a média, nenhuma rouba dados). Todas corrigidas:

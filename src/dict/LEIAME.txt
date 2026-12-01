@@ -1,0 +1,4 @@
+pt-BR.bdic — dicionário de português do Brasil usado pelo corretor ortográfico.
+Origem: dicionário VERO (LibreOffice) via wooorm/dictionaries, pacote "dictionary-pt" 4.0.0,
+convertido para o formato do Chromium (.bdic) com a ferramenta convert_dict do Chromium.
+Licença do dicionário: LGPL-3.0 ou MPL-2.0 — https://github.com/wooorm/dictionaries/tree/main/dictionaries/pt
