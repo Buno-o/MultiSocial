@@ -2401,7 +2401,7 @@ function ourShortcuts() {
 }
 function wipeAndExit(remove) {
   const userData = app.getPath('userData');
-  if (!/multisocial/i.test(userData) && !process.env.MS_SELFTEST) { log('reset recusado: pasta inesperada', userData); return; }
+  if (app.isPackaged && !/multisocial/i.test(userData)) { log('reset recusado: pasta inesperada', userData); return; }
   noSeal = true;
   quitting = true;
   for (const t of [...tabs]) { try { closeTab(t.id); } catch {} }
