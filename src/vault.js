@@ -1,0 +1,213 @@
+// Cofre do MultiSocial: guarda as pastas de dados das redes (Partitions\ms-*) criptografadas
+// com AES-256-GCM enquanto o app está fechado. A chave do cofre fica guardada embrulhada pelo
+// PIN (scrypt) dentro do config criptografado; sem o PIN, os arquivos .msv são ilegíveis.
+//
+// Formato do .msv: "MSV1" + iv(12) + dados criptografados + tag(16)
+// Dados (antes de criptografar): sequência de registros
+//   1 = arquivo: tipo(1) tamCaminho(u32) caminho(utf8) tamanho(u64) bytes
+//   2 = pasta:   tipo(1) tamCaminho(u32) caminho(utf8)
+//   0 = fim
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const crypto = require('crypto');
+
+const MAGIC = Buffer.from('MSV1');
+const NAME_RE = /^ms-[a-z0-9-]+$/i;
+// cache que o navegador refaz sozinho: não vale guardar (só deixa o cofre maior e mais lento)
+const SKIP = new Set(['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'GPUPersistentCache', 'Shared Dictionary']);
+const CHUNK = 4 * 1024 * 1024;
+
+function checkValue(key) {
+  return crypto.createHash('sha256').update(key).update('multisocial-vault-check').digest('hex');
+}
+
+function safeRel(rel) {
+  if (!rel || rel.length > 2048 || path.isAbsolute(rel) || /^[a-z]:/i.test(rel)) return null;
+  const parts = rel.split(/[\\/]+/);
+  if (parts.some((p) => !p || p === '.' || p === '..')) return null;
+  return parts.join(path.sep);
+}
+
+// ---------------------------------------------------------------- selar (síncrono, processo auxiliar)
+function sealDirSync(src, out, key) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const tmp = out + '.tmp';
+  const fd = fs.openSync(tmp, 'w');
+  try {
+    fs.writeSync(fd, MAGIC);
+    fs.writeSync(fd, iv);
+    const put = (b) => { const e = c.update(b); if (e.length) fs.writeSync(fd, e); };
+    const header = (type, rel, size) => {
+      const p = Buffer.from(rel.split(path.sep).join('/'), 'utf8');
+      const h = Buffer.alloc(5 + p.length + (type === 1 ? 8 : 0));
+      h[0] = type; h.writeUInt32LE(p.length, 1); p.copy(h, 5);
+      if (type === 1) h.writeBigUInt64LE(BigInt(size), 5 + p.length);
+      put(h);
+    };
+    const buf = Buffer.alloc(CHUNK);
+    const walk = (dir, rel, top) => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (top && SKIP.has(ent.name)) continue;
+        const abs = path.join(dir, ent.name);
+        const r = rel ? path.join(rel, ent.name) : ent.name;
+        if (ent.isDirectory()) { header(2, r); walk(abs, r, false); }
+        else if (ent.isFile()) {
+          const f = fs.openSync(abs, 'r');
+          try {
+            const size = fs.fstatSync(f).size;
+            header(1, r, size);
+            let left = size;
+            while (left > 0) {
+              const n = fs.readSync(f, buf, 0, Math.min(CHUNK, left), null);
+              if (n <= 0) { put(Buffer.alloc(left)); break; } // arquivo encolheu: completa com zeros
+              put(buf.subarray(0, n));
+              left -= n;
+            }
+          } finally { fs.closeSync(f); }
+        }
+      }
+    };
+    walk(src, '', true);
+    put(Buffer.from([0]));
+    const fin = c.final();
+    if (fin.length) fs.writeSync(fd, fin);
+    fs.writeSync(fd, c.getAuthTag());
+    fs.fsyncSync(fd);
+  } catch (e) {
+    try { fs.closeSync(fd); } catch {}
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    throw e;
+  }
+  fs.closeSync(fd);
+  fs.renameSync(tmp, out);
+}
+
+// Sela todas as pastas de dados das redes. Só apaga a pasta aberta depois que o .msv foi
+// gravado por inteiro (se o PC desligar no meio, nada se perde).
+function sealAllSync(partitionsDir, vaultDir, key, log = () => {}) {
+  fs.mkdirSync(vaultDir, { recursive: true });
+  let names = [];
+  try { names = fs.readdirSync(partitionsDir).filter((n) => NAME_RE.test(n)); } catch { return 0; }
+  let done = 0;
+  for (const name of names) {
+    const src = path.join(partitionsDir, name);
+    try { if (!fs.statSync(src).isDirectory()) continue; } catch { continue; }
+    sealDirSync(src, path.join(vaultDir, name + '.msv'), key);
+    fs.rmSync(src, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    done++;
+    log('selado', name);
+  }
+  return done;
+}
+
+// ---------------------------------------------------------------- abrir (assíncrono, app principal)
+class Unpacker {
+  constructor(root) { this.root = root; this.buf = Buffer.alloc(0); this.fh = null; this.left = 0; this.done = false; }
+  async push(chunk) {
+    this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
+    for (;;) {
+      if (this.fh) {
+        if (!this.buf.length) return;
+        const n = Math.min(this.left, this.buf.length);
+        await this.fh.write(this.buf.subarray(0, n));
+        this.buf = this.buf.subarray(n);
+        this.left -= n;
+        if (!this.left) { await this.fh.close(); this.fh = null; }
+        continue;
+      }
+      if (!this.buf.length) return;
+      if (this.done) throw new Error('dados após o fim do cofre');
+      const t = this.buf[0];
+      if (t === 0) { this.done = true; this.buf = this.buf.subarray(1); continue; }
+      if (t !== 1 && t !== 2) throw new Error('registro inválido no cofre');
+      if (this.buf.length < 5) return;
+      const pl = this.buf.readUInt32LE(1);
+      if (pl > 4096) throw new Error('caminho inválido no cofre');
+      const need = 5 + pl + (t === 1 ? 8 : 0);
+      if (this.buf.length < need) return;
+      const rel = safeRel(this.buf.toString('utf8', 5, 5 + pl));
+      if (!rel) throw new Error('caminho inválido no cofre');
+      const abs = path.join(this.root, rel);
+      if (t === 2) { await fsp.mkdir(abs, { recursive: true }); this.buf = this.buf.subarray(need); continue; }
+      const size = Number(this.buf.readBigUInt64LE(5 + pl));
+      this.buf = this.buf.subarray(need);
+      await fsp.mkdir(path.dirname(abs), { recursive: true });
+      this.fh = await fsp.open(abs, 'w');
+      this.left = size;
+      if (!size) { await this.fh.close(); this.fh = null; }
+    }
+  }
+}
+
+async function unsealFile(file, dest, key) {
+  const st = await fsp.stat(file);
+  if (st.size < 4 + 12 + 16) throw new Error('arquivo do cofre incompleto');
+  const fh = await fsp.open(file, 'r');
+  const tmp = dest + '.abrindo';
+  await fsp.rm(tmp, { recursive: true, force: true });
+  await fsp.mkdir(tmp, { recursive: true });
+  try {
+    const head = Buffer.alloc(16);
+    await fh.read(head, 0, 16, 0);
+    if (!head.subarray(0, 4).equals(MAGIC)) throw new Error('não é um arquivo do cofre');
+    const tag = Buffer.alloc(16);
+    await fh.read(tag, 0, 16, st.size - 16);
+    const d = crypto.createDecipheriv('aes-256-gcm', key, head.subarray(4, 16));
+    d.setAuthTag(tag);
+    const up = new Unpacker(tmp);
+    const buf = Buffer.alloc(CHUNK);
+    let pos = 16;
+    const end = st.size - 16;
+    while (pos < end) {
+      const { bytesRead } = await fh.read(buf, 0, Math.min(CHUNK, end - pos), pos);
+      if (!bytesRead) break;
+      pos += bytesRead;
+      await up.push(d.update(buf.subarray(0, bytesRead)));
+    }
+    await up.push(d.final()); // confere a tag: arquivo alterado ou chave errada = erro
+    if (!up.done || up.fh) throw new Error('cofre incompleto');
+  } catch (e) {
+    await fh.close().catch(() => {});
+    await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
+    throw e;
+  }
+  await fh.close();
+  await fsp.rename(tmp, dest);
+}
+
+// Abre todos os .msv para a pasta Partitions. Se a pasta aberta já existir (o app fechou sem
+// selar), ela é a mais nova: o .msv antigo é descartado.
+async function openAll(partitionsDir, vaultDir, key, log = () => {}) {
+  await fsp.mkdir(partitionsDir, { recursive: true });
+  let files = [];
+  try { files = await fsp.readdir(vaultDir); } catch { return { opened: 0, failed: [] }; }
+  for (const f of files) if (f.endsWith('.tmp')) await fsp.rm(path.join(vaultDir, f), { force: true }).catch(() => {});
+  for (const f of await fsp.readdir(partitionsDir).catch(() => [])) {
+    if (f.endsWith('.abrindo')) await fsp.rm(path.join(partitionsDir, f), { recursive: true, force: true }).catch(() => {});
+  }
+  let opened = 0;
+  const failed = [];
+  for (const f of files) {
+    if (!f.endsWith('.msv')) continue;
+    const name = f.slice(0, -4);
+    if (!NAME_RE.test(name)) continue;
+    const file = path.join(vaultDir, f);
+    const dest = path.join(partitionsDir, name);
+    if (fs.existsSync(dest)) { await fsp.rm(file, { force: true }); continue; }
+    try {
+      await unsealFile(file, dest, key);
+      await fsp.rm(file, { force: true });
+      opened++;
+      log('aberto do cofre', name);
+    } catch (e) {
+      failed.push(name);
+      log('não consegui abrir do cofre', name, String(e && e.message || e));
+      await fsp.rename(file, file + '.ilegivel').catch(() => {});
+    }
+  }
+  return { opened, failed };
+}
+
+module.exports = { sealAllSync, openAll, checkValue, NAME_RE };

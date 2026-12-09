@@ -137,6 +137,7 @@
       <section>
         <h2>Bloqueio por PIN</h2>
         <div class="row"><span><b>PIN de acesso</b><small id="pin-status">Nenhum PIN definido.</small></span><span class="btns"><button class="btn primary" id="pin-set">Definir PIN</button><button class="btn danger" id="pin-remove">Remover</button></span></div>
+        <div class="row"><span><b>Cofre (criptografar dados das redes)</b><small id="vault-status">Com o app fechado, os logins e conversas guardadas ficam criptografados com o seu PIN. Abrir e fechar o app demora alguns segundos a mais. Com o cofre, o app sempre pede o PIN ao abrir. Se esquecer o PIN, os dados não podem ser recuperados (só começar do zero pela lixeira da tela de bloqueio).</small></span><button class="btn" id="vault-btn">Ativar</button></div>
         <label class="row"><span><b>Bloquear ao abrir o app</b></span><input type="checkbox" class="switch" id="set-lockOnStart"></label>
         <label class="row"><span><b>Bloquear ao minimizar</b></span><input type="checkbox" class="switch" id="set-lockOnHide"></label>
         <label class="row"><span><b>Esconder notificações com o app bloqueado</b><small>Enquanto o app estiver bloqueado, as redes não mostram notificações (que exibiriam o conteúdo das mensagens).</small></span><input type="checkbox" class="switch" id="set-hideNotifWhenLocked"></label>
@@ -207,8 +208,9 @@
       <section>
         <h2>Avançado</h2>
         <label class="row"><span><b>Aceleração por hardware</b><small>Desative se aparecerem telas pretas ou travamentos (reinicia o app).</small></span><input type="checkbox" class="switch" id="set-hwAccel"></label>
-        <div class="row"><span><b>Log de diagnóstico</b><small>Registra travamentos e erros das páginas. Útil para relatar bugs.</small></span><button class="btn" id="open-logs">Abrir pasta de logs</button></div>
-        <div class="row"><span><b>Sair de todas as contas</b><small>Apaga logins, cookies e cache de todas as redes.</small></span><button class="btn danger" id="clear-all">Limpar tudo</button></div>
+        <div class="row"><span><b>Log de diagnóstico</b><small>Registra travamentos e erros (fica criptografado). "Salvar log" gera uma cópia legível na pasta de downloads para relatar bugs.</small></span><button class="btn" id="open-logs">Salvar log</button></div>
+        <div class="row"><span><b>Sair de todas as contas</b><small>Apaga logins, dados, configurações e o PIN. O app volta como recém-instalado (os downloads ficam).</small></span><button class="btn danger" id="clear-all">Limpar tudo</button></div>
+        <div class="row"><span><b>Remover o MultiSocial deste PC</b><small>Apaga o app, todos os dados, atalhos e o ícone fixado na barra de tarefas.</small></span><button class="btn danger" id="uninstall">Remover</button></div>
       </section>
 
       <section>
@@ -250,6 +252,10 @@
       <form id="unlock-form"><input id="unlock-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="••••"></form>
       <small id="unlock-error"></small>
     </div>
+    <button id="lock-reset" class="lock-reset" type="button" title="Esqueceu o PIN? Sair de todas as contas e começar do zero">
+      <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13M9 7V4h6v3"/></svg>
+      <span>Sair de todas as contas</span>
+    </button>
   </div>
 
   <script src="app.js"></script>

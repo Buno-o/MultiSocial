@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 // Segurança: a interface só fala pelos canais do próprio app ("ui:") e só escuta os eventos conhecidos.
 const RECEIVE = new Set(['tabs', 'config', 'downloads', 'find:open', 'find:close', 'find:result', 'focus-search',
-  'fullscreen', 'lock', 'lock:focus', 'pin:setup', 'update:status', 'update:progress']);
+  'fullscreen', 'lock', 'lock:focus', 'lock:status', 'pin:setup', 'update:status', 'update:progress']);
 const okSend = (ch) => typeof ch === 'string' && ch.startsWith('ui:');
 
 contextBridge.exposeInMainWorld('ms', {

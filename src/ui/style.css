@@ -131,7 +131,13 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .lock-card p { margin: 0 0 18px; color: var(--muted); }
 #unlock-pin { width: 200px; height: 46px; border-radius: 14px; border: 1px solid var(--border); background: var(--panel); color: var(--text); text-align: center; font-size: 24px; letter-spacing: 8px; outline: none; }
 #unlock-pin:focus { border-color: var(--accent); }
-#unlock-error { display: block; height: 18px; margin-top: 10px; color: var(--danger); }
+#unlock-error { display: block; min-height: 18px; margin-top: 10px; color: var(--danger); }
+#unlock-error.info { color: var(--muted); }
+.lock-reset { position: absolute; bottom: 22px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px;
+  padding: 8px 14px; border-radius: 12px; border: 1px solid var(--border); background: transparent; color: var(--muted); font: inherit; font-size: 13px;
+  cursor: pointer; -webkit-app-region: no-drag; opacity: .75; transition: opacity .15s, color .15s, border-color .15s; }
+.lock-reset:hover, .lock-reset:focus-visible { opacity: 1; color: var(--danger); border-color: var(--danger); outline: none; }
+.lock-reset svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .shake { animation: shake .3s; }
 @keyframes shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
 
@@ -246,14 +252,14 @@ section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; 
 .row:last-child { border-bottom: 0; }
 .row > span:first-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .row b { font-weight: 600; }
-.row small, .muted { color: var(--muted); font-size: 12px; word-break: break-all; }
+.row small, .muted { color: var(--muted); font-size: 12px; word-break: normal; overflow-wrap: anywhere; }
 .muted { margin: 4px 0 10px; word-break: normal; }
 .btns { display: flex; gap: 6px; flex: none; }
 select, .custom-fields input[type=text] {
   height: 32px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel2); color: var(--text); padding: 0 10px; font: inherit;
 }
 select { min-width: 210px; }
-.btn { height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel2); color: var(--text); font: inherit; cursor: pointer; }
+.btn { height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel2); color: var(--text); font: inherit; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .btn:hover { border-color: var(--accent); }
 .btn:disabled { opacity: .6; pointer-events: none; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -296,3 +302,4 @@ body.app-blurred #unlock-pin { caret-color: transparent; }
 body.locked #titlebar { z-index: 101; }
 body.locked #lockscreen { top: var(--tab-h); -webkit-app-region: no-drag; }
 body.locked #titlebar > *:not(#browser-btn):not(.drag):not(.controls-space) { visibility: hidden; pointer-events: none; }
+.modal-text { margin: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1.45; max-width: 360px; }

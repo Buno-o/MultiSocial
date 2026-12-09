@@ -439,6 +439,10 @@ function renderSettings() {
   $('#pin-status').textContent = config.hasPin ? 'PIN definido. Clique no cadeado (barra superior) para bloquear.' : 'Nenhum PIN definido.';
   $('#pin-set').textContent = config.hasPin ? 'Alterar PIN' : 'Definir PIN';
   $('#pin-remove').classList.toggle('hidden', !config.hasPin);
+  $('#vault-btn').textContent = config.vaultOn ? 'Desativar' : 'Ativar';
+  $('#vault-btn').classList.toggle('primary', !config.vaultOn);
+  $('#vault-btn').disabled = !config.hasPin;
+  $('#vault-btn').title = config.hasPin ? '' : 'Defina um PIN primeiro';
   $('#lock-btn').classList.toggle('on', !!config.hasPin);
   $('#lock-btn').title = config.hasPin ? 'Bloquear agora' : 'Bloquear com PIN (definir PIN)';
   for (const s of orderedServices()) {
@@ -495,6 +499,7 @@ for (const k of SETTING_KEYS) {
 $('#dl-change').onclick = () => ms.invoke('ui:pick-download-dir');
 $('#dl-open').onclick = () => ms.send('ui:open-download-dir');
 $('#clear-all').onclick = () => ms.send('ui:clear-all');
+$('#uninstall').onclick = () => ms.send('ui:uninstall');
 $('#open-logs').onclick = () => ms.send('ui:open-logs');
 $('#reset-perms').onclick = () => ms.send('ui:reset-perms');
 $('#check-updates').onclick = () => ms.send('ui:check-updates');
@@ -569,6 +574,26 @@ async function removePin() {
     back.remove();
   });
 }
+function vaultModal() {
+  const on = !config.vaultOn;
+  const back = el('div', 'modal-back');
+  back.innerHTML = `<form class="modal"><h3>${on ? 'Ativar o cofre' : 'Desativar o cofre'}</h3>
+    <p class="modal-text">${on ? 'Os dados das redes serão criptografados com o seu PIN sempre que o app fechar. <b>Se esquecer o PIN, não há como recuperar os logins</b> (só começar do zero).' : 'Os dados das redes voltam a ficar sem a criptografia do PIN.'}</p>
+    <div class="custom-fields"><input type="password" name="cur" inputmode="numeric" maxlength="8" placeholder="Digite seu PIN" autocomplete="off" required></div>
+    <small class="error"></small><div class="actions"><button type="button" class="btn" data-cancel>Cancelar</button><button class="btn ${on ? 'primary' : 'danger'}">${on ? 'Ativar' : 'Desativar'}</button></div></form>`;
+  document.body.appendChild(back);
+  const f = back.querySelector('form');
+  f.cur.focus();
+  back.querySelector('[data-cancel]').onclick = () => back.remove();
+  f.addEventListener('keydown', (e) => { if (e.key === 'Escape') back.remove(); });
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await ms.invoke('ui:vault', on, f.cur.value);
+    if (!r.ok) { back.querySelector('.error').textContent = r.error; return; }
+    back.remove();
+  });
+}
+$('#vault-btn').onclick = () => { if (config.hasPin) vaultModal(); };
 $('#pin-set').onclick = showPinModal;
 $('#pin-remove').onclick = removePin;
 ms.on('pin:setup', () => { ms.send('ui:open-settings'); setTimeout(showPinModal, 120); });
@@ -600,12 +625,22 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) focu
 $('#unlock-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const r = await ms.invoke('ui:unlock', $('#unlock-pin').value);
-  if (r.ok) return;
+  if (r.ok || r.busy) return;
   const card = document.querySelector('.lock-card');
   card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
   $('#unlock-pin').value = '';
-  $('#unlock-error').textContent = r.wait ? `Muitas tentativas. Aguarde ${r.wait}s.` : 'PIN incorreto.';
+  $('#unlock-error').classList.remove('info');
+  $('#unlock-error').textContent = r.error || (r.wait ? `Muitas tentativas. Aguarde ${r.wait}s.` : 'PIN incorreto.');
 });
+ms.on('lock:status', (txt) => {
+  const e = $('#unlock-error');
+  e.classList.toggle('info', !!txt);
+  e.textContent = txt || '';
+  $('#unlock-pin').disabled = !!txt;
+  if (!txt) setTimeout(focusPin, 30);
+});
+$('#lock-reset').addEventListener('click', (e) => { e.stopPropagation(); ms.send('ui:reset-all'); });
+$('#lock-reset').addEventListener('mousedown', (e) => e.stopPropagation());
 $('#lockscreen').addEventListener('mousedown', () => setTimeout(() => $('#unlock-pin').focus(), 0));
 
 // ------------------------------------------------------------------ Barra superior

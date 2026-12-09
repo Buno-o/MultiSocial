@@ -1,7 +1,7 @@
 // MultiSocial — processo principal
 const {
   app, BrowserWindow, WebContentsView, ipcMain, Menu, dialog, shell,
-  session, nativeImage, Notification, clipboard, net, powerMonitor
+  session, nativeImage, Notification, clipboard, net, powerMonitor, safeStorage
 } = require('electron');
 const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
@@ -74,13 +74,49 @@ let dlCounter = 0;
 // ---------------------------------------------------------------------------
 const LOG_DIR = path.join(app.getPath('userData'), 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'multisocial.log');
+// Cada linha do log é criptografada com a proteção do Windows (DPAPI). Antes de o app terminar de
+// iniciar a criptografia ainda não está disponível: as linhas esperam na memória.
+let logSafe = null;
+let logEarly = [];
+function writeLogLine(line) {
+  fs.mkdirSync(LOG_DIR, { recursive: true });
+  try { if (fs.statSync(LOG_FILE).size > 2 * 1024 * 1024) fs.renameSync(LOG_FILE, LOG_FILE + '.old'); } catch {}
+  fs.appendFileSync(LOG_FILE, (logSafe ? 'E:' + logSafe.encryptString(line).toString('base64') : line) + '\n');
+}
 function log(...args) {
   try {
-    fs.mkdirSync(LOG_DIR, { recursive: true });
-    try { if (fs.statSync(LOG_FILE).size > 2 * 1024 * 1024) fs.renameSync(LOG_FILE, LOG_FILE + '.old'); } catch {}
     const line = `[${new Date().toISOString()}] ` + args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
-    fs.appendFileSync(LOG_FILE, line + '\n');
+    if (logEarly) { logEarly.push(line); return; }
+    writeLogLine(line);
   } catch {}
+}
+function startLog(safeStorage) {
+  try { if (safeStorage && safeStorage.isEncryptionAvailable()) logSafe = safeStorage; } catch {}
+  // log antigo sem criptografia (versões anteriores): apaga
+  if (logSafe) {
+    for (const f of [LOG_FILE, LOG_FILE + '.old']) {
+      try { if (!fs.readFileSync(f, 'utf8').startsWith('E:')) fs.rmSync(f, { force: true }); } catch {}
+    }
+  }
+  const pending = logEarly || [];
+  logEarly = null;
+  for (const line of pending) { try { writeLogLine(line); } catch {} }
+}
+// Exporta o log legível (para enviar num relato de bug)
+function exportLog() {
+  const out = [];
+  for (const f of [LOG_FILE + '.old', LOG_FILE]) {
+    let txt = '';
+    try { txt = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    for (const l of txt.split('\n')) {
+      if (!l) continue;
+      if (l.startsWith('E:')) { try { out.push(safeStorage.decryptString(Buffer.from(l.slice(2), 'base64'))); } catch { out.push('[linha ilegível]'); } }
+      else out.push(l);
+    }
+  }
+  const dest = uniquePath(downloadDir(), 'MultiSocial-log.txt');
+  fs.writeFileSync(dest, out.join('\r\n'), 'utf8');
+  return dest;
 }
 log('--- MultiSocial', app.getVersion(), 'Electron', process.versions.electron, 'Chrome', process.versions.chrome, process.platform, require('os').release());
 app.on('child-process-gone', (_e, d) => {
@@ -258,11 +294,14 @@ function wipeDir(dir) {
 function wipePending() {
   // só nomes de pasta de sessão do próprio app (nada de "..\" vindo de um config adulterado)
   const pending = (store.get('pendingWipe') || []).filter((n) => /^ms-[a-z0-9-]+$/i.test(String(n)));
+  for (const name of pending) { try { fs.rmSync(path.join(app.getPath('userData'), 'Vault', name + '.msv'), { force: true }); } catch {} }
   const left = pending.filter((name) => !wipeDir(path.join(PARTITIONS_DIR, name)));
   store.set('pendingWipe', left);
   if (pending.length) log('dados apagados do disco:', pending.length - left.length, 'pendentes:', left.length);
 }
 function getSession(serviceId) {
+  // cofre ainda fechado: abrir a sessão criaria uma pasta vazia por cima dos dados guardados
+  if (vaultOn() && !vaultKey) throw new Error('cofre fechado');
   const ses = session.fromPartition(`persist:${partitionName(serviceId)}`);
   setupSession(ses, serviceId);
   return ses;
@@ -891,6 +930,7 @@ function sendTabs() {
 }
 
 function saveTabs() {
+  if (!sessionsStarted) return; // cofre ainda fechado: mantém as abas salvas
   store.set('lastTabs', tabs.filter((t) => t.type === 'service').map((t) => ({
     serviceId: t.serviceId,
     url: tabUrl(t)
@@ -900,6 +940,7 @@ function saveTabs() {
 function createServiceTab(serviceId, url, opts = {}) {
   const svc = getService(serviceId);
   if (!svc) return null;
+  if (vaultOn() && !vaultKey) return null; // cofre fechado: só depois do PIN
   const tab = { id: nextTabId++, type: 'service', serviceId, view: null, url: url || svc.url, title: svc.name, favicon: '', badge: 0, loading: false, lastActive: Date.now() };
   const idx = opts.afterId ? tabs.findIndex((t) => t.id === opts.afterId) + 1 : tabs.length;
   tabs.splice(idx > 0 ? idx : tabs.length, 0, tab);
@@ -2181,15 +2222,35 @@ function lockApp() {
   focusPinField();
   log('app bloqueado');
 }
-function unlockApp(pin) {
+let unlocking = false;
+async function unlockApp(pin) {
   const now = Date.now();
   if (now < pinBlockedUntil) return { ok: false, wait: Math.ceil((pinBlockedUntil - now) / 1000) };
+  if (unlocking) return { ok: false, busy: true };
   if (!checkPin(pin)) {
     pinFails++;
     if (pinFails >= 5) { pinBlockedUntil = now + Math.min(300, 30 * (pinFails - 4)) * 1000; }
     return { ok: false, wait: pinBlockedUntil > now ? Math.ceil((pinBlockedUntil - now) / 1000) : 0 };
   }
   pinFails = 0;
+  // cofre fechado: abre os dados das redes com a chave liberada pelo PIN
+  if (vaultOn() && !vaultKey) {
+    const key = unwrapVaultKey(pin);
+    if (!key) { log('cofre: chave não abriu com o PIN'); return { ok: false, error: 'Não foi possível abrir o cofre.' }; }
+    unlocking = true;
+    send('lock:status', 'Abrindo seus dados…');
+    try {
+      await waitSealHelper();
+      const r = await vault.openAll(PARTITIONS_DIR, VAULT_DIR, key, log);
+      if (r.failed.length) {
+        const names = r.failed.map((n) => (getService(n.replace(/^ms-/, '').replace(/-g\d+$/, '')) || {}).name || n);
+        dialog.showMessageBox(win, { type: 'warning', message: 'Alguns dados não puderam ser abertos.', detail: `Estas redes vão começar deslogadas: ${names.join(', ')}.` });
+      }
+    } finally { unlocking = false; send('lock:status', ''); }
+    vaultKey = key;
+    writeVaultCheck();
+    startSessions();
+  }
   locked = false;
   touchActivity();
   for (const w of hiddenByLock) if (!w.isDestroyed()) w.show();
@@ -2203,17 +2264,200 @@ function unlockApp(pin) {
 function setPin(current, next) {
   if (hasPin() && !checkPin(current)) return { ok: false, error: 'PIN atual incorreto.' };
   if (next === null) {
+    if (vaultOn()) disableVault(); // sem PIN não há cofre (os dados já estão abertos agora)
     store.set('pinHash', ''); store.set('pinSalt', ''); store.set('pinN', 0);
     sendConfig();
     return { ok: true };
   }
   if (!/^\d{4,8}$/.test(String(next))) return { ok: false, error: 'O PIN deve ter de 4 a 8 números.' };
+  if (vaultOn() && !vaultKey) return { ok: false, error: 'Desbloqueie o app antes de trocar o PIN.' };
   const salt = crypto.randomBytes(16).toString('hex');
   store.set('pinSalt', salt);
   store.set('pinHash', hashPin(next, salt, PIN_N));
   store.set('pinN', PIN_N);
+  if (vaultOn()) store.set('vault', wrapVaultKey(vaultKey, next)); // o cofre passa a abrir com o PIN novo
+  store.saveNow();
   sendConfig();
   return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Cofre: dados das redes criptografados com o PIN enquanto o app está fechado
+// ---------------------------------------------------------------------------
+const vault = require('./vault');
+const VAULT_DIR = path.join(app.getPath('userData'), 'Vault');
+const SEAL_LOCK = path.join(VAULT_DIR, 'selando.lock');
+let vaultKey = null;      // chave do cofre (só na memória, depois do PIN)
+let sealStarted = false;
+let noSeal = false;       // reset/remoção em andamento
+function vaultOn() { const v = store.get('vault'); return !!(v && v.data && hasPin()); }
+function wrapVaultKey(key, pin) {
+  const salt = crypto.randomBytes(16);
+  const kek = crypto.scryptSync(String(pin), salt, 32, { N: PIN_N, r: 8, p: 1, maxmem: 256 * PIN_N * 8 });
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', kek, iv);
+  const data = Buffer.concat([c.update(key), c.final()]);
+  return { salt: salt.toString('hex'), N: PIN_N, iv: iv.toString('hex'), tag: c.getAuthTag().toString('hex'), data: data.toString('hex') };
+}
+function unwrapVaultKey(pin) {
+  try {
+    const v = store.get('vault');
+    const N = v.N || PIN_N;
+    const kek = crypto.scryptSync(String(pin), Buffer.from(v.salt, 'hex'), 32, { N, r: 8, p: 1, maxmem: 256 * N * 8 });
+    const d = crypto.createDecipheriv('aes-256-gcm', kek, Buffer.from(v.iv, 'hex'));
+    d.setAuthTag(Buffer.from(v.tag, 'hex'));
+    const key = Buffer.concat([d.update(Buffer.from(v.data, 'hex')), d.final()]);
+    return key.length === 32 ? key : null;
+  } catch { return null; }
+}
+function writeVaultCheck() {
+  try { fs.mkdirSync(VAULT_DIR, { recursive: true }); fs.writeFileSync(path.join(VAULT_DIR, 'chave.check'), vault.checkValue(vaultKey)); } catch {}
+}
+function pidAlive(pid) { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } }
+// se o app foi reaberto logo depois de fechar, espera o auxiliar terminar de selar
+async function waitSealHelper() {
+  for (let i = 0; i < 300; i++) {
+    let pid = 0;
+    try { pid = parseInt(fs.readFileSync(SEAL_LOCK, 'utf8'), 10); } catch { return; }
+    if (!pid || !pidAlive(pid)) { try { fs.rmSync(SEAL_LOCK, { force: true }); } catch {} return; }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+function enableVault(pin) {
+  if (!hasPin()) return { ok: false, error: 'Defina um PIN primeiro.' };
+  if (!checkPin(pin)) return { ok: false, error: 'PIN incorreto.' };
+  if (vaultOn()) return { ok: true };
+  vaultKey = crypto.randomBytes(32);
+  store.set('vault', wrapVaultKey(vaultKey, pin));
+  store.saveNow();
+  writeVaultCheck();
+  log('cofre ativado');
+  sendConfig();
+  return { ok: true };
+}
+function disableVault() {
+  store.set('vault', null);
+  vaultKey = null;
+  try { fs.rmSync(path.join(VAULT_DIR, 'chave.check'), { force: true }); } catch {}
+  store.saveNow();
+  log('cofre desativado');
+}
+// Ao fechar: abre o auxiliar que espera o app sair e sela as pastas (a chave vai pela entrada
+// padrão do processo, nunca para o disco).
+function sealOnExit() {
+  if (sealStarted || noSeal || !vaultOn() || !vaultKey) return;
+  sealStarted = true;
+  try {
+    writeVaultCheck();
+    const exe = app.isPackaged ? launchTarget() : process.execPath;
+    const args = [
+      ...(app.isPackaged ? [] : [app.getAppPath()]),
+      ...(process.argv.includes('--no-sandbox') ? ['--no-sandbox'] : []),
+      '--ms-vault-seal', `--ppid=${process.pid}`, `--dir=${app.getPath('userData')}`
+    ];
+    const child = spawn(exe, args, { detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+    child.on('error', (e) => log('auxiliar do cofre falhou', String(e)));
+    child.stdin.on('error', () => {});
+    child.stdin.end(vaultKey.toString('hex'));
+    if (child.pid) fs.writeFileSync(SEAL_LOCK, String(child.pid));
+    child.unref();
+    log('cofre: selando ao fechar');
+  } catch (e) { log('cofre: não consegui selar', String(e)); }
+}
+function exitApp(code = 0) {
+  quitting = true;
+  saveTabs();
+  store.saveNow();
+  sealOnExit();
+  app.exit(code);
+}
+
+// ---------------------------------------------------------------------------
+// Começar do zero / remover do PC
+// ---------------------------------------------------------------------------
+// Apaga tudo depois que o app fecha (com o app aberto os arquivos ficam em uso): um script
+// espera o MultiSocial sair, apaga a pasta e, no reset, abre o app de novo, como recém-instalado.
+function ourShortcuts() {
+  if (process.platform !== 'win32') return [];
+  const dirs = [
+    path.join(app.getPath('appData'), 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar'),
+    path.join(app.getPath('appData'), 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'StartMenu'),
+    path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+    app.getPath('desktop')
+  ];
+  const out = [];
+  for (const dir of dirs) {
+    let files = [];
+    try { files = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.lnk')); } catch { continue; }
+    for (const f of files) {
+      const lnk = path.join(dir, f);
+      try {
+        const cur = shell.readShortcutLink(lnk);
+        if (cur.appUserModelId === 'com.buno.multisocial' || /multisocial/i.test(path.basename(String(cur.target || '')))) out.push(lnk);
+      } catch {}
+    }
+  }
+  return out;
+}
+function wipeAndExit(remove) {
+  const userData = app.getPath('userData');
+  if (!/multisocial/i.test(userData) && !process.env.MS_SELFTEST) { log('reset recusado: pasta inesperada', userData); return; }
+  noSeal = true;
+  quitting = true;
+  for (const t of [...tabs]) { try { closeTab(t.id); } catch {} }
+  store.freeze();
+  const fastRoot = FAST_DIR ? path.dirname(FAST_DIR) : '';
+  if (remove) {
+    try { app.setLoginItemSettings({ openAtLogin: false }); } catch {}
+    for (const lnk of ourShortcuts()) { try { fs.rmSync(lnk, { force: true }); } catch {} }
+  }
+  if (process.platform === 'win32') {
+    const portable = portableExePath();
+    const uninstaller = !isPortableMode ? path.join(path.dirname(process.execPath), 'Uninstall MultiSocial.exe') : '';
+    const lines = [
+      '@echo off', 'chcp 65001 >nul',
+      `set "P=${process.pid}"`, `set "D=${userData}"`,
+      ':w', 'tasklist /FI "PID eq %P%" 2>nul | find "%P%" >nul && (timeout /t 1 /nobreak >nul & goto w)',
+      'set /a n=0', ':r', 'set /a n+=1', 'rmdir /s /q "%D%" >nul 2>&1',
+      'if exist "%D%" if %n% lss 30 (timeout /t 1 /nobreak >nul & goto r)'
+    ];
+    if (remove) {
+      if (fastRoot) lines.push(`set "F=${fastRoot}"`, 'set /a n=0', ':f', 'set /a n+=1', 'rmdir /s /q "%F%" >nul 2>&1', 'if exist "%F%" if %n% lss 30 (timeout /t 1 /nobreak >nul & goto f)');
+      if (portable) lines.push(`set "X=${portable}"`, 'set /a n=0', ':x', 'set /a n+=1', 'del /f /q "%X%" >nul 2>&1', 'if exist "%X%" if %n% lss 30 (timeout /t 1 /nobreak >nul & goto x)');
+      if (uninstaller && fs.existsSync(uninstaller)) lines.push(`start "" /wait "${uninstaller}" /S`);
+    } else {
+      lines.push(`start "" "${launchTarget()}"`);
+    }
+    lines.push('del "%~f0"');
+    const script = path.join(app.getPath('temp'), `multisocial-${remove ? 'remover' : 'zerar'}-${process.pid}.cmd`);
+    fs.writeFileSync(script, lines.join('\r\n'), 'utf8');
+    spawn('cmd.exe', ['/c', script], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  } else {
+    const sh = `while kill -0 ${process.pid} 2>/dev/null; do sleep 0.3; done; rm -rf "${userData}"` + (remove && fastRoot ? `; rm -rf "${fastRoot}"` : '');
+    spawn('sh', ['-c', sh], { detached: true, stdio: 'ignore' }).unref();
+  }
+  log(remove ? 'removendo o MultiSocial do PC' : 'começando do zero');
+  app.exit(0);
+}
+async function confirmReset(fromLock) {
+  const r = await dialog.showMessageBox(win, {
+    type: 'warning',
+    message: fromLock ? 'Sair de todas as contas e começar do zero?' : 'Sair de TODAS as contas e apagar todos os dados?',
+    detail: 'Serão apagados permanentemente deste computador (sem passar pela Lixeira): os logins e dados de todas as redes, '
+      + 'configurações, sites personalizados, o PIN e o cofre.\n\nOs arquivos que você baixou não são apagados. '
+      + 'O app reinicia como recém-instalado.',
+    buttons: ['Apagar tudo', 'Cancelar'], defaultId: 1, cancelId: 1, noLink: true
+  });
+  if (r.response === 0) wipeAndExit(false);
+}
+async function confirmRemove() {
+  const r = await dialog.showMessageBox(win, {
+    type: 'warning', message: 'Remover o MultiSocial deste computador?',
+    detail: 'Apaga o app, todos os logins e dados, configurações, atalhos e o ícone fixado na barra de tarefas'
+      + (isPortableMode ? ', inclusive o MultiSocial-Portable.exe' : '') + '.\n\nOs arquivos que você baixou não são apagados.',
+    buttons: ['Remover', 'Cancelar'], defaultId: 1, cancelId: 1, noLink: true
+  });
+  if (r.response === 0) wipeAndExit(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -2226,6 +2470,9 @@ function publicConfig() {
   delete c.pinHash;
   delete c.pinSalt;
   delete c.pinN;
+  delete c.vault;
+  c.vaultOn = vaultOn();
+  c.configEncrypted = store.encrypted();
   c.hasPin = hasPin();
   c.resolvedDownloadDir = downloadDir();
   return c;
@@ -2266,7 +2513,7 @@ async function setConfig(key, value) {
     const r = await dialog.showMessageBox(win, {
       type: 'info', message: 'Reiniciar o MultiSocial para aplicar?', buttons: ['Reiniciar agora', 'Depois'], defaultId: 0, noLink: true
     });
-    if (r.response === 0) { saveTabs(); store.saveNow(); relaunchApp(); quitting = true; app.exit(0); }
+    if (r.response === 0) { relaunchApp(); exitApp(0); }
   }
   sendConfig();
 }
@@ -2276,7 +2523,7 @@ async function setConfig(key, value) {
 // ---------------------------------------------------------------------------
 function registerIpc() {
   // Bloqueado: a interface só pode desbloquear e abrir o navegador padrão
-  const LOCK_ALLOWED = new Set(['ui:init', 'ui:unlock', 'ui:open-browser', 'ui:activity', 'ui:icon-chosen', 'ui:lock']);
+  const LOCK_ALLOWED = new Set(['ui:init', 'ui:unlock', 'ui:open-browser', 'ui:activity', 'ui:icon-chosen', 'ui:lock', 'ui:reset-all']);
   const _on = ipcMain.on.bind(ipcMain);
   const _handle = ipcMain.handle.bind(ipcMain);
   // Segurança: mensagens "ui:" só valem vindas da interface do app (index.html local);
@@ -2347,7 +2594,9 @@ function registerIpcInner() {
     if (dir === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
     if (dir === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
   });
-  ipcMain.on('ui:open-logs', () => { fs.mkdirSync(LOG_DIR, { recursive: true }); shell.openPath(LOG_DIR); });
+  ipcMain.on('ui:open-logs', () => {
+    try { shell.showItemInFolder(exportLog()); } catch (e) { dialog.showMessageBox(win, { type: 'error', message: 'Não consegui salvar o log.', detail: String(e.message || e) }); }
+  });
   ipcMain.on('ui:open-download-dir', () => shell.openPath(downloadDir()));
   ipcMain.on('ui:logout', (_e, id) => logout(id));
   ipcMain.handle('ui:add-custom', (_e, { name, url, color }) => {
@@ -2375,37 +2624,13 @@ function registerIpcInner() {
     wc.findInPage(text, opts || {});
   });
   ipcMain.on('ui:find-close', () => closeFind());
-  ipcMain.on('ui:clear-all', async () => {
-    const r = await dialog.showMessageBox(win, {
-      type: 'warning', message: 'Sair de TODAS as contas e apagar todos os dados?',
-      detail: 'Serão apagados permanentemente deste computador (sem passar pela Lixeira): logins, cookies, armazenamento local, cache, '
-        + 'permissões, zoom, logos salvas, abas salvas, dicionário pessoal e o log de diagnóstico de TODAS as redes.\n\nO app reinicia ao terminar.',
-      buttons: ['Apagar tudo', 'Cancelar'], defaultId: 1, cancelId: 1, noLink: true
-    });
-    if (r.response !== 0) return;
-    for (const t of [...tabs]) closeTab(t.id);
-    closedStack.length = 0;
-    for (const s of allServices()) {
-      // só mexe nas redes que já têm dados no disco (evita criar pastas à toa)
-      if (fs.existsSync(path.join(PARTITIONS_DIR, partitionName(s.id)))) await wipeService(s.id);
-    }
-    // qualquer outra pasta de sessão que tenha sobrado (versões antigas, sites removidos)
-    try {
-      for (const name of fs.readdirSync(PARTITIONS_DIR)) {
-        if (!wipeDir(path.join(PARTITIONS_DIR, name))) store.set('pendingWipe', [...new Set([...(store.get('pendingWipe') || []), name])]);
-      }
-    } catch {}
-    try { await session.defaultSession.clearStorageData(); await session.defaultSession.clearCache(); } catch {}
-    for (const k of ['favicons', 'perms', 'zoom', 'icons', 'iconBest']) store.set(k, {});
-    store.set('lastTabs', []);
-    store.set('iconsFetchedAt', 0);
-    downloads.length = 0;
-    try { fs.rmSync(LOG_DIR, { recursive: true, force: true }); } catch {}
-    store.saveNow();
-    // reinicia para soltar os arquivos em uso; o que sobrou é apagado na abertura
-    relaunchApp();
-    quitting = true;
-    app.exit(0);
+  ipcMain.on('ui:clear-all', () => confirmReset(false));
+  ipcMain.on('ui:reset-all', () => confirmReset(true));
+  ipcMain.on('ui:uninstall', () => confirmRemove());
+  ipcMain.handle('ui:vault', (_e, on, pin) => {
+    if (on) return enableVault(pin);
+    if (!checkPin(pin)) return { ok: false, error: 'PIN incorreto.' };
+    disableVault(); sendConfig(); return { ok: true };
   });
   ipcMain.on('ui:check-updates', () => checkForUpdates(true));
   ipcMain.on('ui:external', (_e, url) => { if (/^https?:/.test(url)) shell.openExternal(url); });
@@ -2434,14 +2659,35 @@ function registerIpcInner() {
   });
 }
 
+
+// Restaura as abas da última vez (com o cofre ativo, só depois de abrir os dados com o PIN)
+let sessionsStarted = false;
+function startSessions() {
+  if (sessionsStarted) return;
+  sessionsStarted = true;
+  if (store.get('restoreTabs')) {
+    const last = store.get('lastTabs') || [];
+    for (const t of last) {
+      if (!getService(t.serviceId)) continue;
+      // mensageiros carregam já (notificações); o resto só quando abrir a aba
+      const lazy = store.get('lazyTabs') !== false && !keepAlive(t.serviceId);
+      createServiceTab(t.serviceId, t.url || undefined, { activate: false, lazy });
+    }
+  }
+
+}
+
 // ---------------------------------------------------------------------------
 // Ciclo de vida
 // ---------------------------------------------------------------------------
 app.on('second-instance', () => showMain());
-app.on('before-quit', () => { quitting = true; saveTabs(); store.saveNow(); });
+app.on('before-quit', () => { quitting = true; saveTabs(); store.saveNow(); sealOnExit(); });
 app.on('window-all-closed', () => { if (quitting) app.quit(); });
 
 app.whenReady().then(() => {
+  store.finishLoad(safeStorage);
+  startLog(safeStorage);
+  if (store.loadError()) log('config anterior não pôde ser lido (outro PC/usuário?)', store.loadError());
   wipePending();
   installDictionary();
   applySpell(session.defaultSession);
@@ -2463,18 +2709,9 @@ app.whenReady().then(() => {
   if ((store.get('faviconsV') || 0) < 2) { store.set('favicons', {}); store.set('faviconsV', 2); }
   setTimeout(() => refreshServiceIcons(false).catch(() => {}), 4000);
 
-  // trava ao iniciar
-  if (hasPin() && store.get('lockOnStart')) { locked = true; }
-
-  if (store.get('restoreTabs')) {
-    const last = store.get('lastTabs') || [];
-    for (const t of last) {
-      if (!getService(t.serviceId)) continue;
-      // mensageiros carregam já (notificações); o resto só quando abrir a aba
-      const lazy = store.get('lazyTabs') !== false && !keepAlive(t.serviceId);
-      createServiceTab(t.serviceId, t.url || undefined, { activate: false, lazy });
-    }
-  }
+  // trava ao iniciar (com o cofre, sempre: os dados só abrem com o PIN)
+  if (hasPin() && (store.get('lockOnStart') || vaultOn())) { locked = true; }
+  if (!vaultOn()) startSessions();
 
   setInterval(hibernateTick, 60000);
   setTimeout(() => syncFastCopy(), 6000);

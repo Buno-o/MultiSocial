@@ -1,3 +1,12 @@
+## Novidades da v1.10.0 — dados criptografados e começar do zero
+
+- **Cofre (opcional)**: em Configurações → Bloqueio por PIN → Cofre. Com o app fechado, os logins e dados de todas as redes ficam criptografados com o seu PIN (AES-256). Sem o PIN, os arquivos são ilegíveis, mesmo copiados para outro PC.
+- **Configurações e log criptografados**: o arquivo de configurações (config.dat) e o log ficam protegidos pela criptografia do Windows; copiados para outro PC ou outra conta, são ilegíveis. "Salvar log" gera uma cópia legível nos downloads para relatar bugs.
+- **Lixeira na tela de bloqueio**: "Sair de todas as contas" sem precisar do PIN, para quem esqueceu o PIN ou para outra pessoa começar do zero. Apaga tudo e o app volta como recém-instalado.
+- **"Limpar tudo" completo**: agora apaga também configurações, PIN, cofre e os arquivos internos do navegador embutido (histórico técnico, caches, relatórios de travamento).
+- **Remover o MultiSocial deste PC**: nova opção em Avançado que apaga o app, os dados, os atalhos e o ícone fixado.
+- Electron 45.7.0 (correções de segurança do Chromium).
+
 ## Novidades da v1.9.2 — corretor ortográfico em português
 
 - O corretor ortográfico agora é **português do Brasil** em todas as redes (antes podia ficar só em inglês quando o Windows não conseguia baixar o dicionário).

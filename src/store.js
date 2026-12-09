@@ -1,4 +1,4 @@
-// Configurações persistentes em %APPDATA%/MultiSocial/config.json
+// Configurações persistentes em %APPDATA%/MultiSocial (config.dat criptografado)
 const fs = require('fs');
 const path = require('path');
 
@@ -50,28 +50,79 @@ const DEFAULTS = {
   lastUpdateCheck: 0,
   zoom: {},
   windowBounds: null,
-  maximized: false
+  maximized: false,
+  vault: null                 // cofre: chave embrulhada pelo PIN {salt,N,iv,tag,data}
 };
 
-let file = null;
+// O config fica criptografado (config.dat) com a proteção de dados do Windows (DPAPI), ligada à
+// conta do usuário: copiado para outro PC ou outra conta, é ilegível. Como essa proteção só
+// funciona depois que o app termina de iniciar, as poucas opções lidas antes disso (aceleração
+// de vídeo, microfone) ficam também em boot.json, sem nada pessoal.
+const BOOT_KEYS = ['hwAccel', 'micDriverProcessing'];
+
+let file = null;      // config.json (versões antigas / sem criptografia disponível)
+let encFile = null;   // config.dat (criptografado)
+let bootFile = null;  // boot.json
 let data = null;
 let timer = null;
+let encReady = false; // config.dat já foi lido (ou não existe)
+let safe = null;      // safeStorage do Electron
+let frozen = false;   // reset em andamento: não grava mais nada
+let early = {};       // valores definidos antes de ler o config.dat
+let loadError = '';
+
+const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 
 function init(userDataDir) {
   file = path.join(userDataDir, 'config.json');
-  try {
-    data = Object.assign({}, DEFAULTS, JSON.parse(fs.readFileSync(file, 'utf8')));
-  } catch {
-    data = Object.assign({}, DEFAULTS);
-  }
+  encFile = path.join(userDataDir, 'config.dat');
+  bootFile = path.join(userDataDir, 'boot.json');
+  data = Object.assign({}, DEFAULTS);
+  try { Object.assign(data, readJson(file)); } catch {}
+  try { const b = readJson(bootFile); for (const k of BOOT_KEYS) if (k in b) data[k] = b[k]; } catch {}
   return data;
+}
+
+// Chamado quando o app termina de iniciar: lê o config criptografado e passa a gravar só nele.
+function finishLoad(safeStorage) {
+  try { safe = safeStorage && safeStorage.isEncryptionAvailable() ? safeStorage : null; } catch { safe = null; }
+  if (fs.existsSync(encFile)) {
+    if (!safe) { loadError = 'criptografia do Windows indisponível'; encReady = true; return; }
+    try {
+      const obj = JSON.parse(safe.decryptString(fs.readFileSync(encFile)));
+      data = Object.assign({}, DEFAULTS, obj, early);
+    } catch (e) {
+      // não é desta conta do Windows (copiado de outro PC/usuário) ou está corrompido
+      loadError = String(e && e.message || e);
+      try { fs.renameSync(encFile, encFile + '.ilegivel'); } catch {}
+      data = Object.assign({}, DEFAULTS, early);
+    }
+  }
+  encReady = true;
+  saveNow();
+}
+
+function writeAtomic(f, buf) {
+  const tmp = f + '.tmp';
+  fs.writeFileSync(tmp, buf);
+  fs.renameSync(tmp, f);
 }
 
 function saveNow() {
   clearTimeout(timer);
+  if (frozen) return;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(data, null, 2));
+    const boot = {};
+    for (const k of BOOT_KEYS) boot[k] = data[k];
+    writeAtomic(bootFile, JSON.stringify(boot));
+    if (!encReady) return;
+    if (safe) {
+      writeAtomic(encFile, safe.encryptString(JSON.stringify(data)));
+      try { fs.rmSync(file, { force: true }); } catch {}
+    } else if (!fs.existsSync(encFile)) {
+      writeAtomic(file, JSON.stringify(data, null, 2));
+    }
   } catch (e) { console.error('config save failed', e); }
 }
 
@@ -82,8 +133,12 @@ function save() {
 
 module.exports = {
   init,
+  finishLoad,
   get: (k) => data[k],
-  set: (k, v) => { data[k] = v; save(); },
+  set: (k, v) => { data[k] = v; if (!encReady) early[k] = v; save(); },
   all: () => data,
-  saveNow
+  saveNow,
+  freeze: () => { frozen = true; clearTimeout(timer); },
+  encrypted: () => !!safe,
+  loadError: () => loadError
 };

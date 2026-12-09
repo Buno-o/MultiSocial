@@ -51,3 +51,7 @@ if (process.env.MS_SELFTEST) global.__ms = { win: () => win, openService, tabs: 
 | B32–B35 | avalanche de pop-ups, abas, guias no navegador e downloads automáticos |
 
 Testes do executável empacotado (`npx electron-builder --linux dir`): `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS=--require`, `--inspect`, `--remote-debugging-port` e `--require` — todos recusados.
+
+## Cofre e dados criptografados (v1.10.0)
+
+`cofre-test.js` (roda só com Node): conteúdo do cofre ilegível (C10), cofre adulterado recusado (C11), chave errada recusada (C12) e abertura com a chave certa devolvendo os arquivos idênticos (C13). Também testados com o app: config.dat e log ilegíveis sem a conta do Windows, rede não abre com o cofre fechado, PIN errado não abre o cofre, troca de PIN, reabrir o app enquanto o cofre ainda está sendo selado, auxiliar do cofre recusando chave que não confere e opções de depuração.
