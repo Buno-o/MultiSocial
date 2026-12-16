@@ -2250,6 +2250,19 @@ async function setTabFrozenNow(t, on) {
   const wc = t.view && t.view.webContents;
   if (!wc || wc.isDestroyed()) { frozenTabs.delete(t.id); return; }
   const d = wc.debugger;
+  // rede com "2º plano" (YouTube, Twitch, Kick…) tocando algo, mesmo sem som: não congela
+  if (on && bgAllowed(t.serviceId)) {
+    let playing = false;
+    let timer = null;
+    try {
+      playing = await Promise.race([
+        wc.executeJavaScript("[...document.querySelectorAll('video,audio')].some((m) => !m.paused && !m.ended)", true).catch(() => false),
+        new Promise((r) => { timer = setTimeout(() => r(true), 1500); })
+      ]);
+    } catch {}
+    clearTimeout(timer);
+    if (playing) { t.frozenWant = false; return; }
+  }
   try {
     if (!d.isAttached()) { d.attach('1.3'); t.dbgOwn = true; }
     await d.sendCommand('Page.setWebLifecycleState', { state: on ? 'frozen' : 'active' });
@@ -2674,6 +2687,7 @@ function registerIpcInner() {
   ipcMain.on('ui:close-tab', (_e, id) => closeTab(id));
   ipcMain.on('ui:reorder', (_e, ids) => {
     const map = new Map(tabs.map((t) => [t.id, t]));
+    if (!Array.isArray(ids) || new Set(ids).size !== ids.length) return; // ids repetidos derrubariam abas
     const next = ids.map((i) => map.get(i)).filter(Boolean);
     if (next.length === tabs.length) { tabs = next; sendTabs(); }
   });
