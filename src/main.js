@@ -5,6 +5,7 @@ const {
 } = require('electron');
 const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
+const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const SERVICES = require('./services');
@@ -629,7 +630,10 @@ function createMainWindow() {
 
   win.on('resize', layout);
   // janela minimizada também conta como "segundo plano"
-  win.on('minimize', () => { pauseIfNotBg(activeTab()); if (hasPin() && store.get('lockOnHide')) lockApp(); });
+  win.on('minimize', () => { pauseIfNotBg(activeTab()); if (hasPin() && store.get('lockOnHide')) lockApp(); idleChanged(); });
+  win.on('hide', idleChanged);
+  win.on('show', idleChanged);
+  win.on('restore', idleChanged);
   // ao voltar de minimizado, força o redesenho da aba atual
   const redraw = () => { const t = activeTab(); if (t) t.shown = false; layout(); };
   win.on('show', redraw);
@@ -987,6 +991,7 @@ async function healthCheck(tab) {
   const wc = tab.view && tab.view.webContents;
   if (!wc || wc.isDestroyed()) return;
   if (wc.isCrashed()) { recreateTab(tab, true); return; }
+  await unfreezeTab(tab); // página congelada não responde até descongelar
   const ok = await Promise.race([
     wc.executeJavaScript('1').then(() => true).catch(() => false),
     new Promise((r) => setTimeout(() => r(false), 4000))
@@ -1384,7 +1389,7 @@ function wireWebContents(wc, ctx) {
     });
     wc.on('did-navigate', sendTabs);
     wc.on('did-navigate-in-page', sendTabs);
-    wc.on('audio-state-changed', (e) => { tab.audible = e.audible; sendTabs(); });
+    wc.on('audio-state-changed', (e) => { tab.audible = e.audible; sendTabs(); if (!e.audible && appIdle()) idleChanged(); });
     wc.on('enter-html-full-screen', () => {
       fullscreenTab = tab;
       if (!win.isFullScreen()) win.setFullScreen(true);
@@ -2173,16 +2178,93 @@ function memoryOf(wc) {
     return m ? Math.round(m.memory.workingSetSize / 1024) : 0;
   } catch { return 0; }
 }
-function memoryReport() {
+// Mede memória e processador de cada parte do app. O uso de processador do Electron é a média
+// desde a leitura anterior, então mede duas vezes com 3 s de intervalo.
+async function memoryReport() {
+  app.getAppMetrics();
+  await new Promise((r) => setTimeout(r, 3000));
   const metrics = app.getAppMetrics();
+  // % de um núcleo -> % do processador inteiro (como no Gerenciador de Tarefas)
+  const cores = Math.max(1, os.cpus().length);
+  const cpuOf = (m) => (m ? (m.cpu.percentCPUUsage || 0) / cores : 0);
+  const byPid = new Map(metrics.map((m) => [m.pid, m]));
+  const pidOf = (wc) => { try { return wc.getOSProcessId(); } catch { return 0; } };
   const total = Math.round(metrics.reduce((a, m) => a + (m.memory.workingSetSize || 0), 0) / 1024);
-  const perTab = tabs.filter((t) => t.type === 'service').map((t) => ({
-    name: (getService(t.serviceId) || {}).name || t.serviceId,
-    mb: t.view ? memoryOf(t.view.webContents) : 0,
-    suspended: !t.view
-  }));
-  return { total, perTab };
+  const totalCpu = metrics.reduce((a, m) => a + cpuOf(m), 0);
+  const perTab = tabs.filter((t) => t.type === 'service').map((t) => {
+    const m = t.view ? byPid.get(pidOf(t.view.webContents)) : null;
+    return {
+      name: (getService(t.serviceId) || {}).name || t.serviceId,
+      mb: m ? Math.round(m.memory.workingSetSize / 1024) : 0,
+      cpu: cpuOf(m),
+      frozen: frozenTabs.has(t.id),
+      suspended: !t.view
+    };
+  });
+  const sum = (f) => metrics.filter(f).reduce((a, m) => a + cpuOf(m), 0);
+  const ui = win ? pidOf(win.webContents) : 0;
+  const system = [
+    { name: 'Interface', cpu: cpuOf(byPid.get(ui)) },
+    { name: 'Principal', cpu: sum((m) => m.type === 'Browser') },
+    { name: 'Vídeo (GPU)', cpu: sum((m) => m.type === 'GPU') },
+    { name: 'Som', cpu: sum((m) => /audio/i.test(m.serviceName || m.name || '')) },
+    { name: 'Rede', cpu: sum((m) => /network/i.test(m.serviceName || m.name || '')) }
+  ];
+  log('uso:', JSON.stringify({ total, cpu: totalCpu.toFixed(2), system, perTab: perTab.map((t) => [t.name, t.mb, t.cpu.toFixed(2), t.frozen]) }));
+  return { total, cpu: totalCpu, system, perTab };
 }
+
+// ---------------------------------------------------------------------------
+// Economia de processador em segundo plano
+// ---------------------------------------------------------------------------
+// Uma aba escondida já roda devagar (o navegador limita os timers), mas cada site continua
+// acordando para checar coisas, e o som ligado em silêncio roda sem parar. Com o app
+// minimizado ou bloqueado, as redes que não são mensageiros são "congeladas" (o navegador
+// pausa a página inteira, como faz com abas de fundo no celular); ao voltar, descongelam.
+const frozenTabs = new Set();
+let idleTimer = null;
+function appIdle() {
+  return !!(win && !win.isDestroyed() && (locked || win.isMinimized() || !win.isVisible()));
+}
+function canFreeze(t) {
+  if (t.type !== 'service' || !t.view || keepAlive(t.serviceId) || t.audible) return false;
+  try { if (t.view.webContents.isCurrentlyAudible()) return false; } catch {}
+  return true;
+}
+async function setTabFrozen(t, on) {
+  const wc = t.view && t.view.webContents;
+  if (!wc || wc.isDestroyed()) { frozenTabs.delete(t.id); return; }
+  const d = wc.debugger;
+  try {
+    if (!d.isAttached()) d.attach('1.3');
+    await d.sendCommand('Page.setWebLifecycleState', { state: on ? 'frozen' : 'active' });
+    if (on) frozenTabs.add(t.id);
+    else { frozenTabs.delete(t.id); try { d.detach(); } catch {} }
+  } catch (e) {
+    frozenTabs.delete(t.id);
+    try { if (d.isAttached()) d.detach(); } catch {}
+    if (on) log('não consegui congelar', t.serviceId, String(e && e.message || e));
+  }
+}
+function applyIdle() {
+  clearTimeout(idleTimer);
+  const idle = appIdle() && store.get('bgFreeze') !== false;
+  const jobs = [];
+  for (const t of tabs) {
+    if (!t.view) { frozenTabs.delete(t.id); continue; }
+    const want = idle && canFreeze(t);
+    if (want && !frozenTabs.has(t.id)) jobs.push(setTabFrozen(t, true));
+    else if (!want && frozenTabs.has(t.id)) jobs.push(setTabFrozen(t, false));
+  }
+  if (jobs.length) Promise.all(jobs).then(() => log(idle ? 'redes congeladas' : 'redes descongeladas', frozenTabs.size));
+}
+// ao ficar em segundo plano espera 30 s (um minimizar rápido não congela nada); ao voltar, na hora
+function idleChanged() {
+  clearTimeout(idleTimer);
+  if (appIdle()) idleTimer = setTimeout(applyIdle, 30000);
+  else applyIdle();
+}
+async function unfreezeTab(t) { if (t && frozenTabs.has(t.id)) await setTabFrozen(t, false); }
 
 // ---------------------------------------------------------------------------
 // Bloqueio por PIN
@@ -2220,6 +2302,7 @@ function lockApp() {
   layout();
   send('lock', true);
   focusPinField();
+  idleChanged();
   log('app bloqueado');
 }
 let unlocking = false;
@@ -2252,6 +2335,7 @@ async function unlockApp(pin) {
     startSessions();
   }
   locked = false;
+  idleChanged();
   touchActivity();
   for (const w of hiddenByLock) if (!w.isDestroyed()) w.show();
   hiddenByLock.clear();
@@ -2502,11 +2586,12 @@ function applyTheme() {
 async function setConfig(key, value) {
   const allowed = ['confirmClose', 'restoreTabs', 'startWithWindows', 'startMinimized', 'notifications', 'flashTaskbar',
     'askDownload', 'hidden', 'dock', 'theme', 'iconSize', 'hwAccel', 'autoUpdateCheck', 'disablePasskeys', 'bgPlay',
-    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'spellLang'];
+    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'spellLang', 'bgFreeze', 'audioSaver'];
   if (!allowed.includes(key)) return;
   if (key === 'spellLang' && !['pt', 'pt-en', 'off'].includes(value)) return;
   store.set(key, value);
   if (key === 'spellLang') applySpellAll();
+  if (key === 'bgFreeze' || key === 'alive') applyIdle();
   if (key === 'startWithWindows') applyStartup();
   if (key === 'theme') applyTheme();
   if (key === 'hwAccel' || key === 'micDriverProcessing') {
@@ -2644,7 +2729,7 @@ function registerIpcInner() {
     // auto = em todos os sites, só nos vídeos que não têm linha do tempo própria (verificado vídeo a vídeo)
     const mediaBar = mode !== 'off';
     const mediaAll = mode === 'all';
-    e.returnValue = { disablePasskeys: store.get('disablePasskeys') !== false, mic: store.get('micMode') || 'natural', mediaBar, mediaAll, service: svc ? svc.id : '' };
+    e.returnValue = { audioSaver: store.get('audioSaver') !== false, disablePasskeys: store.get('disablePasskeys') !== false, mic: store.get('micMode') || 'natural', mediaBar, mediaAll, service: svc ? svc.id : '' };
   });
   ipcMain.on('ui:reset-perms', () => { store.set('perms', {}); dialog.showMessageBox(win, { type: 'info', message: 'Permissões redefinidas.', detail: 'Os sites vão perguntar de novo antes de usar câmera, microfone, tela ou área de transferência.' }); });
   let lastNotifClick = 0;

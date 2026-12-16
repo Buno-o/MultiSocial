@@ -303,3 +303,7 @@ body.locked #titlebar { z-index: 101; }
 body.locked #lockscreen { top: var(--tab-h); -webkit-app-region: no-drag; }
 body.locked #titlebar > *:not(#browser-btn):not(.drag):not(.controls-space) { visibility: hidden; pointer-events: none; }
 .modal-text { margin: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1.45; max-width: 360px; }
+
+/* animações só quando servem para algo (economia de processador) */
+#web-bg:not(.loading) .spinner { display: none; }
+body.locked .spinner, body.locked .tab.loading .fav::after, body.locked #dl-btn .ring { animation: none; }

@@ -203,6 +203,9 @@ function renderTabs() {
   mb.classList.toggle('on', !!(isWeb && active.mobile));
   mb.title = isWeb ? (active.mobile ? `Sair do modo celular (${active.name})` : `Modo celular neste site (${active.name})`) : 'Modo celular (abra um site primeiro)';
   $('#web-bg').classList.toggle('mobile', !!(isWeb && active.mobile));
+  // o círculo de carregamento fica atrás da página: só anima enquanto ela carrega (antes girava
+  // escondido para sempre, gastando processador da interface e da placa de vídeo)
+  $('#web-bg').classList.toggle('loading', !!(isWeb && active.loading));
   setClockRunning(tabState.active === 'home');
   document.title = active ? `${active.name} — MultiSocial` : 'MultiSocial';
   renderHomeBadges();
@@ -424,7 +427,7 @@ function showAddModal() {
 
 // ------------------------------------------------------------------ Configurações
 const NUM_KEYS = new Set(['suspendMinutes', 'autoLockMinutes']);
-const SETTING_KEYS = ['mediaBar', 'spellLang', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'lockOnStart', 'lockOnHide', 'hideNotifWhenLocked', 'autoLockMinutes', 'disablePasskeys', 'autoUpdateCheck', 'confirmClose', 'startWithWindows', 'startMinimized', 'restoreTabs', 'notifications', 'flashTaskbar', 'askDownload', 'theme', 'iconSize', 'hwAccel'];
+const SETTING_KEYS = ['bgFreeze', 'audioSaver', 'mediaBar', 'spellLang', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'lockOnStart', 'lockOnHide', 'hideNotifWhenLocked', 'autoLockMinutes', 'disablePasskeys', 'autoUpdateCheck', 'confirmClose', 'startWithWindows', 'startMinimized', 'restoreTabs', 'notifications', 'flashTaskbar', 'askDownload', 'theme', 'iconSize', 'hwAccel'];
 function renderSettings() {
   for (const k of SETTING_KEYS) {
     const input = document.getElementById('set-' + k);
@@ -526,8 +529,11 @@ function applyConfig() {
 // ------------------------------------------------------------------ Memória
 async function refreshMemory() {
   const r = await ms.invoke('ui:memory');
-  const parts = r.perTab.map((t) => `${t.name}: ${t.suspended ? 'suspensa' : t.mb + ' MB'}`);
-  $('#mem-info').textContent = `Total do app: ${r.total} MB` + (parts.length ? ` · ${parts.join(' · ')}` : '');
+  $('#mem-info').textContent = 'Medindo…';
+  const pct = (v) => `${v.toFixed(1).replace('.', ',')}%`;
+  const parts = r.perTab.map((t) => `${t.name}: ${t.suspended ? 'suspensa' : `${t.mb} MB, ${pct(t.cpu)}${t.frozen ? ' (congelada)' : ''}`}`);
+  const sys = r.system.map((s) => `${s.name}: ${pct(s.cpu)}`).join(' · ');
+  $('#mem-info').textContent = `Total do app: ${r.total} MB, ${pct(r.cpu)} do processador · ${sys}` + (parts.length ? ` · ${parts.join(' · ')}` : '');
 }
 $('#mem-refresh').onclick = refreshMemory;
 

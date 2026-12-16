@@ -5,6 +5,62 @@ const { ipcRenderer, webFrame } = require('electron');
 let flags = {};
 try { flags = ipcRenderer.sendSync('web:flags') || {}; } catch (e) {}
 
+// Economia de áudio: muitos sites criam o sistema de som da página (AudioContext) e o deixam
+// ligado em silêncio o tempo todo, o que gasta processador sem parar, mesmo com a aba escondida.
+// Com a aba escondida e nada tocando há 20 s, ele é pausado; volta na hora em que o site toca
+// algo (som de notificação, vídeo, áudio) ou quando a aba aparece de novo.
+if (flags.audioSaver) {
+  try {
+    webFrame.executeJavaScript(`(() => {
+      try {
+        if (window.__msAudioSaver) return;
+        window.__msAudioSaver = true;
+        const Base = window.AudioContext || window.webkitAudioContext;
+        if (!Base) return;
+        const ctxs = new Set();
+        const streams = new Set();
+        let lastSound = Date.now();
+        const wake = () => {
+          lastSound = Date.now();
+          for (const c of ctxs) {
+            if (c.__msSleep) { c.__msSleep = false; if (c.state === 'suspended') c.resume().catch(() => {}); }
+          }
+        };
+        class AudioContext extends Base {
+          constructor(...a) { super(...a); ctxs.add(this); this.addEventListener('statechange', () => { if (this.state === 'closed') ctxs.delete(this); }); }
+          resume() { this.__msSleep = false; lastSound = Date.now(); return super.resume(); }
+        }
+        window.AudioContext = AudioContext;
+        if (window.webkitAudioContext) window.webkitAudioContext = AudioContext;
+        const S = window.AudioScheduledSourceNode && window.AudioScheduledSourceNode.prototype;
+        if (S && S.start) { const st = S.start; S.start = function (...a) { wake(); return st.apply(this, a); }; }
+        // vídeo/áudio começando a tocar (os eventos de mídia não sobem, mas passam na captura)
+        document.addEventListener('play', wake, true);
+        document.addEventListener('playing', wake, true);
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+        const md = navigator.mediaDevices;
+        if (md && md.getUserMedia) {
+          const gum = md.getUserMedia.bind(md);
+          md.getUserMedia = (c) => gum(c).then((s) => { streams.add(s); return s; });
+        }
+        const busy = () => {
+          if (!document.hidden || Date.now() - lastSound < 20000) return true;
+          for (const s of streams) {
+            if (s.getTracks().some((t) => t.readyState === 'live')) return true;
+            streams.delete(s);
+          }
+          for (const m of document.querySelectorAll('video, audio')) if (!m.paused && !m.ended) return true;
+          return false;
+        };
+        setInterval(() => {
+          if (!ctxs.size || busy()) return;
+          for (const c of ctxs) if (c.state === 'running') { c.__msSleep = true; Base.prototype.suspend.call(c).catch(() => {}); }
+        }, 15000);
+      } catch (e) {}
+    })()`);
+  } catch (e) {}
+}
+
 // Qualidade do microfone: desliga a supressão de ruído / ganho automático do navegador,
 // que deixavam a voz picotada e "abafada" (mensagens de voz do WhatsApp, Discord etc.).
 if (flags.mic && flags.mic !== 'site') {

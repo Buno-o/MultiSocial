@@ -25,6 +25,8 @@ const DEFAULTS = {
   micMode: 'natural',         // 'natural' | 'balanced' | 'studio' | 'site' (processamento do microfone)
   micDriverProcessing: true,  // usa a redução de ruído do driver/Windows (desliga captura RAW do Chromium)
   externalLinks: true,        // links para outros sites abrem no navegador padrão
+  bgFreeze: true,             // congela redes (não mensageiros) com o app minimizado/bloqueado
+  audioSaver: true,           // pausa o áudio parado das páginas em segundo plano
   suspendMinutes: 15,         // suspende abas inativas (0 = nunca) para economizar RAM
   lazyTabs: true,             // abas restauradas só carregam quando abertas
   alive: {},                  // por rede: true = nunca suspender
