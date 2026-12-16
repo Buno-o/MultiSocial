@@ -45,6 +45,8 @@ if (flags.audioSaver) {
         }
         const busy = () => {
           if (!document.hidden || Date.now() - lastSound < 20000) return true;
+          // a aba está produzindo som de verdade (jogo, sintetizador, chamada)
+          if (document.documentElement && document.documentElement.hasAttribute('data-ms-audible')) return true;
           for (const s of streams) {
             if (s.getTracks().some((t) => t.readyState === 'live')) return true;
             streams.delete(s);
@@ -52,7 +54,8 @@ if (flags.audioSaver) {
           for (const m of document.querySelectorAll('video, audio')) if (!m.paused && !m.ended) return true;
           return false;
         };
-        setInterval(() => {
+        window.addEventListener('pagehide', () => clearInterval(timer));
+        const timer = setInterval(() => {
           if (!ctxs.size || busy()) return;
           for (const c of ctxs) if (c.state === 'running') { c.__msSleep = true; Base.prototype.suspend.call(c).catch(() => {}); }
         }, 15000);
@@ -60,6 +63,11 @@ if (flags.audioSaver) {
     })()`);
   } catch (e) {}
 }
+
+// O app avisa quando a aba está tocando som de verdade (a economia de áudio não pausa nesse caso)
+ipcRenderer.on('ms:audible', (_e, on) => {
+  try { const r = document.documentElement; if (!r) return; if (on) r.setAttribute('data-ms-audible', ''); else r.removeAttribute('data-ms-audible'); } catch (e) {}
+});
 
 // Qualidade do microfone: desliga a supressão de ruído / ganho automático do navegador,
 // que deixavam a voz picotada e "abafada" (mensagens de voz do WhatsApp, Discord etc.).

@@ -442,6 +442,14 @@ function renderSettings() {
   $('#pin-status').textContent = config.hasPin ? 'PIN definido. Clique no cadeado (barra superior) para bloquear.' : 'Nenhum PIN definido.';
   $('#pin-set').textContent = config.hasPin ? 'Alterar PIN' : 'Definir PIN';
   $('#pin-remove').classList.toggle('hidden', !config.hasPin);
+  // opções que dependem do PIN ficam desativadas enquanto não houver PIN
+  for (const id of ['lockOnStart', 'lockOnHide', 'hideNotifWhenLocked', 'autoLockMinutes']) {
+    const inp = $('#set-' + id);
+    if (!inp) continue;
+    inp.disabled = !config.hasPin;
+    const row = inp.closest('.row');
+    if (row) { row.classList.toggle('disabled', !config.hasPin); row.title = config.hasPin ? '' : 'Defina um PIN primeiro'; }
+  }
   $('#vault-btn').textContent = config.vaultOn ? 'Desativar' : 'Ativar';
   $('#vault-btn').classList.toggle('primary', !config.vaultOn);
   $('#vault-btn').disabled = !config.hasPin;
@@ -536,12 +544,18 @@ function applyConfig() {
 
 // ------------------------------------------------------------------ Memória
 async function refreshMemory() {
-  const r = await ms.invoke('ui:memory');
-  $('#mem-info').textContent = 'Medindo…';
-  const pct = (v) => `${v.toFixed(1).replace('.', ',')}%`;
-  const parts = r.perTab.map((t) => `${t.name}: ${t.suspended ? 'suspensa' : `${t.mb} MB, ${pct(t.cpu)}${t.frozen ? ' (congelada)' : ''}`}`);
-  const sys = r.system.map((s) => `${s.name}: ${pct(s.cpu)}`).join(' · ');
-  $('#mem-info').textContent = `Total do app: ${r.total} MB, ${pct(r.cpu)} do processador · ${sys}` + (parts.length ? ` · ${parts.join(' · ')}` : '');
+  const btn = $('#mem-refresh');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  $('#mem-info').textContent = 'Medindo… (3 s)';
+  try {
+    const r = await ms.invoke('ui:memory');
+    const pct = (v) => `${v.toFixed(1).replace('.', ',')}%`;
+    const parts = r.perTab.map((t) => `${t.name}: ${t.suspended ? 'suspensa' : `${t.mb} MB, ${pct(t.cpu)}${t.frozen ? ' (congelada)' : ''}`}`);
+    const sys = r.system.map((x) => `${x.name}: ${pct(x.cpu)}`).join(' · ');
+    $('#mem-info').textContent = `Total do app: ${r.total} MB, ${pct(r.cpu)} do processador · ${sys}` + (parts.length ? ` · ${parts.join(' · ')}` : '');
+  } catch { $('#mem-info').textContent = 'Não foi possível medir agora.'; }
+  finally { btn.disabled = false; }
 }
 $('#mem-refresh').onclick = refreshMemory;
 

@@ -307,3 +307,4 @@ body.locked #titlebar > *:not(#browser-btn):not(.drag):not(.controls-space) { vi
 /* animações só quando servem para algo (economia de processador) */
 #web-bg:not(.loading) .spinner { display: none; }
 body.locked .spinner, body.locked .tab.loading .fav::after, body.locked #dl-btn .ring { animation: none; }
+.row.disabled { opacity: .5; }

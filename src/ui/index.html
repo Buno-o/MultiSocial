@@ -40,7 +40,7 @@
 
   <div id="findbar" class="hidden">
     <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-    <input id="find-input" type="text" placeholder="Buscar na página…" spellcheck="false">
+    <input id="find-input" aria-label="Buscar na página" type="text" placeholder="Buscar na página…" spellcheck="false">
     <span id="find-count">0/0</span>
     <button class="tb-btn" id="find-prev" title="Anterior (Shift+Enter)"><svg viewBox="0 0 24 24"><path d="M18 15l-6-6-6 6"/></svg></button>
     <button class="tb-btn" id="find-next" title="Próximo (Enter)"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
@@ -57,7 +57,7 @@
       </div>
       <div class="search">
         <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-        <input id="search" type="text" placeholder="Pesquisar redes… (Enter abre)" spellcheck="false">
+        <input id="search" aria-label="Pesquisar redes" type="text" placeholder="Pesquisar redes… (Enter abre)" spellcheck="false">
       </div>
       <div id="grid" class="grid"></div>
       <p class="hint">Clique para abrir · Ctrl+clique abre em nova aba · Botão direito para mais opções</p>
@@ -186,8 +186,8 @@
         <form id="custom-form" class="custom-form">
           <b>Adicionar site personalizado</b>
           <div class="custom-fields">
-            <input id="custom-name" type="text" placeholder="Nome (ex.: Gmail)" maxlength="24">
-            <input id="custom-url" type="text" placeholder="Endereço (ex.: mail.google.com)" required>
+            <input id="custom-name" aria-label="Nome do site" type="text" placeholder="Nome (ex.: Gmail)" maxlength="24">
+            <input id="custom-url" aria-label="Endereço do site" type="text" placeholder="Endereço (ex.: mail.google.com)" required>
             <input id="custom-color" type="color" value="#6c5ce7" title="Cor do ícone">
             <button class="btn primary" type="submit">Adicionar</button>
           </div>
@@ -251,7 +251,7 @@
       <div class="lock-icon"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div>
       <h2>MultiSocial bloqueado</h2>
       <p>Digite seu PIN para continuar</p>
-      <form id="unlock-form"><input id="unlock-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="••••"></form>
+      <form id="unlock-form"><input id="unlock-pin" aria-label="PIN" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="••••"></form>
       <small id="unlock-error"></small>
     </div>
     <button id="lock-reset" class="lock-reset" type="button" title="Esqueceu o PIN? Sair de todas as contas e começar do zero">

@@ -148,9 +148,11 @@ function baseDomain(host) {
 }
 // páginas de login de terceiros que precisam continuar dentro do app
 const AUTH_HOSTS = ['accounts.google.com', 'accounts.youtube.com', 'appleid.apple.com', 'login.live.com',
-  'login.microsoftonline.com', 'account.live.com', 'auth.openai.com', 'challenges.cloudflare.com', 'github.com'];
+  'login.microsoftonline.com', 'account.live.com', 'auth.openai.com', 'challenges.cloudflare.com'];
 const AUTH_PATHS = [['facebook.com', '/dialog/'], ['facebook.com', '/login'], ['x.com', '/i/oauth2'], ['twitter.com', '/i/oauth2'],
-  ['discord.com', '/oauth2'], ['google.com', '/signin'], ['google.com', '/o/oauth2']];
+  ['discord.com', '/oauth2'], ['google.com', '/signin'], ['google.com', '/o/oauth2'],
+  // GitHub só nas páginas de login (antes qualquer link do github.com abria dentro do app)
+  ['github.com', '/login'], ['github.com', '/session'], ['github.com', '/sessions/']];
 function serviceDomains(serviceId) {
   const svc = getService(serviceId);
   if (!svc) return [];
@@ -995,10 +997,12 @@ async function healthCheck(tab) {
   if (!wc || wc.isDestroyed()) return;
   if (wc.isCrashed()) { recreateTab(tab, true); return; }
   await unfreezeTab(tab); // página congelada não responde até descongelar
+  let timer = null;
   const ok = await Promise.race([
     wc.executeJavaScript('1').then(() => true).catch(() => false),
-    new Promise((r) => setTimeout(() => r(false), 4000))
+    new Promise((r) => { timer = setTimeout(() => r(false), 4000); })
   ]);
+  clearTimeout(timer);
   if (!ok && tab.view && tab.view.webContents === wc) {
     log('aba não respondeu ao voltar, recriando', tab.serviceId);
     recreateTab(tab, true);
@@ -1321,6 +1325,13 @@ function wireWebContents(wc, ctx) {
   const leaving = (e, url, isMainFrame) => {
     if (isMainFrame === false || store.get('externalLinks') === false) return;
     if (!/^https?:/i.test(url)) return;
+    // "Links no app" desligado para o site de destino vale também na mesma aba, mesmo quando a
+    // rede atual conhece aquele domínio (ex.: Instagram abrindo facebook.com)
+    {
+      const real = unwrapLink(url);
+      const owner = ownerOf(real, ctx.serviceId);
+      if (owner && owner !== ctx.serviceId && !linksInApp(owner)) { e.preventDefault(); openInBrowser(real); return; }
+    }
     if (isInternal(ctx.serviceId, url)) {
       const real = unwrapLink(url);
       if (real !== url && !isInternal(ctx.serviceId, real)) { e.preventDefault(); routeLink(real, ctx.serviceId, tab ? tab.id : undefined, false, wc); }
@@ -1393,7 +1404,7 @@ function wireWebContents(wc, ctx) {
     });
     wc.on('did-navigate', sendTabs);
     wc.on('did-navigate-in-page', sendTabs);
-    wc.on('audio-state-changed', (e) => { tab.audible = e.audible; sendTabs(); if (!e.audible && appIdle()) idleChanged(); });
+    wc.on('audio-state-changed', (e) => { tab.audible = e.audible; try { wc.send('ms:audible', !!e.audible); } catch {} sendTabs(); if (!e.audible && appIdle()) idleChanged(); });
     wc.on('enter-html-full-screen', () => {
       fullscreenTab = tab;
       if (!win.isFullScreen()) win.setFullScreen(true);
@@ -2235,20 +2246,28 @@ function canFreeze(t) {
   try { if (t.view.webContents.isCurrentlyAudible()) return false; } catch {}
   return true;
 }
-async function setTabFrozen(t, on) {
+async function setTabFrozenNow(t, on) {
   const wc = t.view && t.view.webContents;
   if (!wc || wc.isDestroyed()) { frozenTabs.delete(t.id); return; }
   const d = wc.debugger;
   try {
-    if (!d.isAttached()) d.attach('1.3');
+    if (!d.isAttached()) { d.attach('1.3'); t.dbgOwn = true; }
     await d.sendCommand('Page.setWebLifecycleState', { state: on ? 'frozen' : 'active' });
     if (on) frozenTabs.add(t.id);
-    else { frozenTabs.delete(t.id); try { d.detach(); } catch {} }
+    else frozenTabs.delete(t.id);
   } catch (e) {
     frozenTabs.delete(t.id);
-    try { if (d.isAttached()) d.detach(); } catch {}
+    t.frozenWant = false;
     if (on) log('não consegui congelar', t.serviceId, String(e && e.message || e));
   }
+  // só solta o depurador se fomos nós que o pegamos (DevTools aberto continua funcionando)
+  if (!frozenTabs.has(t.id) && t.dbgOwn) { t.dbgOwn = false; try { if (d.isAttached()) d.detach(); } catch {} }
+}
+// uma operação por aba de cada vez: congelar/descongelar em sequência, sempre para o estado mais recente
+function setTabFrozen(t, on) {
+  t.frozenWant = on;
+  t.freezeChain = (t.freezeChain || Promise.resolve()).then(() => (t.frozenWant === on ? setTabFrozenNow(t, on) : null));
+  return t.freezeChain;
 }
 function applyIdle() {
   clearTimeout(idleTimer);
@@ -2257,8 +2276,8 @@ function applyIdle() {
   for (const t of tabs) {
     if (!t.view) { frozenTabs.delete(t.id); continue; }
     const want = idle && canFreeze(t);
-    if (want && !frozenTabs.has(t.id)) jobs.push(setTabFrozen(t, true));
-    else if (!want && frozenTabs.has(t.id)) jobs.push(setTabFrozen(t, false));
+    const cur = t.frozenWant === undefined ? frozenTabs.has(t.id) : t.frozenWant;
+    if (want !== cur) jobs.push(setTabFrozen(t, want));
   }
   if (jobs.length) Promise.all(jobs).then(() => log(idle ? 'redes congeladas' : 'redes descongeladas', frozenTabs.size));
 }
@@ -2268,7 +2287,7 @@ function idleChanged() {
   if (appIdle()) idleTimer = setTimeout(applyIdle, 30000);
   else applyIdle();
 }
-async function unfreezeTab(t) { if (t && frozenTabs.has(t.id)) await setTabFrozen(t, false); }
+async function unfreezeTab(t) { if (t && (frozenTabs.has(t.id) || t.frozenWant)) await setTabFrozen(t, false); }
 
 // ---------------------------------------------------------------------------
 // Bloqueio por PIN
@@ -2593,7 +2612,14 @@ async function setConfig(key, value) {
     'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'spellLang', 'bgFreeze', 'audioSaver', 'linksInApp'];
   if (!allowed.includes(key)) return;
   if (key === 'spellLang' && !['pt', 'pt-en', 'off'].includes(value)) return;
-  if (key === 'linksInApp' && (!value || typeof value !== 'object' || Array.isArray(value))) return;
+  if (key === 'linksInApp') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    // guarda só "desligado" para redes que existem
+    const ids = new Set(allServices().map((x) => x.id));
+    const clean = {};
+    for (const [k, v] of Object.entries(value)) if (v === false && ids.has(k)) clean[k] = false;
+    value = clean;
+  }
   store.set(key, value);
   if (key === 'spellLang') applySpellAll();
   if (key === 'bgFreeze' || key === 'alive') applyIdle();
