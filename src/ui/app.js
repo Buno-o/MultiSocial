@@ -468,7 +468,15 @@ function renderSettings() {
     al.checked = alVal === true || alVal === false ? alVal : !!s.alive;
     al.onchange = () => ms.invoke('ui:set-config', 'alive', { ...(config.alive || {}), [s.id]: al.checked });
     alWrap.append(el('span', '', 'Ativa'), al);
+    const lkWrap = el('label', 'mini-sw');
+    lkWrap.title = 'Links deste site recebidos em qualquer rede (WhatsApp, Instagram, X...) abrem dentro do app. Desligado: abrem sempre no navegador padrão.';
+    const lk = el('input', 'switch');
+    lk.type = 'checkbox';
+    lk.checked = (config.linksInApp || {})[s.id] !== false;
+    lk.onchange = () => ms.invoke('ui:set-config', 'linksInApp', { ...(config.linksInApp || {}), [s.id]: lk.checked });
+    lkWrap.append(el('span', '', 'Links no app'), lk);
     row.appendChild(alWrap);
+    row.appendChild(lkWrap);
     row.appendChild(bgWrap);
     const out = el('button', 'btn small', 'Sair');
     out.title = 'Sair da conta desta rede';

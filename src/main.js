@@ -229,10 +229,13 @@ function rateAllow(wc, kind, max, windowMs) {
   return true;
 }
 
+// "Abrir links deste site no app" desligado: links dele vindos de qualquer rede vão para o navegador
+function linksInApp(serviceId) { return (store.get('linksInApp') || {})[serviceId] !== false; }
 function routeLink(url, fromServiceId, afterId, background, srcWc) {
   if (srcWc && !rateAllow(srcWc, 'open', 5, 5000)) return 'blocked';
   const real = unwrapLink(url);
   const owner = ownerOf(real, fromServiceId);
+  if (owner && owner !== fromServiceId && !linksInApp(owner)) { openInBrowser(real); return 'browser'; }
   if (owner) {
     const t = createServiceTab(owner, real, { activate: !background, afterId });
     if (t && background) ensureView(t);
@@ -1309,6 +1312,7 @@ function wireWebContents(wc, ctx) {
       return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: ICON, width: 620, height: 760 } };
     }
     if (!rateAllow(wc, 'open', 5, 5000)) return { action: 'deny' };
+    { const o = ownerOf(unwrapLink(url), ctx.serviceId); if (o && o !== ctx.serviceId && !linksInApp(o)) { openInBrowser(url); return { action: 'deny' }; } }
     if (tab) createServiceTab(ctx.serviceId, url, { activate: disposition !== 'background-tab', afterId: tab.id });
     else openWindow(url, ctx.serviceId);
     return { action: 'deny' };
@@ -2586,9 +2590,10 @@ function applyTheme() {
 async function setConfig(key, value) {
   const allowed = ['confirmClose', 'restoreTabs', 'startWithWindows', 'startMinimized', 'notifications', 'flashTaskbar',
     'askDownload', 'hidden', 'dock', 'theme', 'iconSize', 'hwAccel', 'autoUpdateCheck', 'disablePasskeys', 'bgPlay',
-    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'spellLang', 'bgFreeze', 'audioSaver'];
+    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'spellLang', 'bgFreeze', 'audioSaver', 'linksInApp'];
   if (!allowed.includes(key)) return;
   if (key === 'spellLang' && !['pt', 'pt-en', 'off'].includes(value)) return;
+  if (key === 'linksInApp' && (!value || typeof value !== 'object' || Array.isArray(value))) return;
   store.set(key, value);
   if (key === 'spellLang') applySpellAll();
   if (key === 'bgFreeze' || key === 'alive') applyIdle();
