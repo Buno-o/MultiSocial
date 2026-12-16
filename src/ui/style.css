@@ -255,7 +255,7 @@ section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; 
 .row small, .muted { color: var(--muted); font-size: 12px; word-break: normal; overflow-wrap: anywhere; }
 .muted { margin: 4px 0 10px; word-break: normal; }
 .btns { display: flex; gap: 6px; flex: none; }
-select, .custom-fields input[type=text] {
+select, .custom-fields input[type=text], .custom-fields input[type=password] {
   height: 32px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel2); color: var(--text); padding: 0 10px; font: inherit;
 }
 select { min-width: 210px; }
@@ -308,3 +308,7 @@ body.locked #titlebar > *:not(#browser-btn):not(.drag):not(.controls-space) { vi
 #web-bg:not(.loading) .spinner { display: none; }
 body.locked .spinner, body.locked .tab.loading .fav::after, body.locked #dl-btn .ring { animation: none; }
 .row.disabled { opacity: .5; }
+.modal-text.warn { color: var(--text); background: rgba(234, 179, 8, .12); border: 1px solid rgba(234, 179, 8, .35); border-radius: 8px; padding: 8px 10px; }
+.modal .check { display: flex; align-items: center; gap: 8px; margin: 4px 0 6px; font-size: 13px; }
+.btn.link { background: transparent; border-color: transparent; color: var(--muted); margin-right: auto; }
+.btn.link:hover { color: var(--danger); }

@@ -42,7 +42,7 @@ const DEFAULTS = {
   hideNotifWhenLocked: false, // não mostrar notificações com o app bloqueado
   pinHash: '',                // PIN (scrypt)
   pinSalt: '',
-  lockOnStart: true,
+  lockOnStart: false,          // bloquear ao abrir (o PIN é obrigatório, o bloqueio automático é opcional)
   lockOnHide: false,
   autoLockMinutes: 0,
   bgPlay: {},                 // por rede: true = continua tocando em 2º plano (sobrepõe o padrão)

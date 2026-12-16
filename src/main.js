@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
+const fsp = fs.promises;
 const SERVICES = require('./services');
 const store = require('./store');
 
@@ -1126,6 +1127,7 @@ async function refreshServiceIcons(force) {
 }
 
 function openSettingsTab() {
+  if (!settingsOpen()) { requirePin(openSettingsTab, 'Configurações'); return; }
   let t = tabs.find((x) => x.type === 'settings');
   if (!t) {
     t = { id: nextTabId++, type: 'settings', title: 'Configurações' };
@@ -1165,6 +1167,13 @@ function pauseIfNotBg(t) {
 
 function activateTab(id) {
   if (id !== 'home' && !tabs.find((t) => t.id === id)) id = 'home';
+  // Configurações só abrem com o PIN (vale também ao voltar para uma aba de configurações já aberta)
+  const st = tabs.find((t) => t.id === id && t.type === 'settings');
+  if (st && !settingsOpen()) {
+    if (activeId !== 'home' && activeId !== id) activateTab('home');
+    requirePin(() => activateTab(id), 'Configurações');
+    return;
+  }
   const prev = activeTab();
   if (prev && prev.id !== id) { pauseIfNotBg(prev); prev.lastActive = Date.now(); }
   const next = tabs.find((t) => t.id === id);
@@ -1189,6 +1198,7 @@ function closeTab(id) {
   const idx = tabs.findIndex((t) => t.id === id);
   if (idx < 0) return;
   const t = tabs[idx];
+  if (t.type === 'settings') settingsUntil = 0; // fechou as configurações: da próxima vez pede o PIN
   if (t.type === 'service') {
     closedStack.push({ serviceId: t.serviceId, url: tabUrl(t) });
     if (closedStack.length > 20) closedStack.shift();
@@ -1876,7 +1886,7 @@ function tabMenu(id) {
     { label: 'Modo celular', type: 'checkbox', checked: isMobile(t.serviceId), click: () => toggleMobile(t.serviceId) },
     { label: t.muted ? 'Reativar som da aba' : 'Silenciar aba', click: () => { wc.setAudioMuted(!wc.isAudioMuted()); t.muted = wc.isAudioMuted(); sendTabs(); } },
     { type: 'separator' },
-    { label: `Sair da conta (${svc ? svc.name : ''})`, click: () => logout(t.serviceId) },
+    { label: `Sair da conta (${svc ? svc.name : ''})`, click: () => requirePin(() => logout(t.serviceId), 'Sair da conta') },
     { type: 'separator' },
     { label: 'Fechar', accelerator: 'Ctrl+W', click: () => closeTab(id) },
     { label: 'Fechar outras abas', enabled: tabs.length > 1, click: () => tabs.filter((x) => x.id !== id).forEach((x) => closeTab(x.id)) },
@@ -1914,9 +1924,9 @@ function homeMenu(serviceId) {
         sendConfig();
       }
     },
-    ...(isCustom ? [{ label: 'Excluir site personalizado', click: () => removeCustom(serviceId) }] : []),
+    ...(isCustom ? [{ label: 'Excluir site personalizado', click: () => requirePin(() => removeCustom(serviceId), 'Excluir site') }] : []),
     { type: 'separator' },
-    { label: 'Sair da conta', click: () => logout(serviceId) }
+    { label: 'Sair da conta', click: () => requirePin(() => logout(serviceId), 'Sair da conta') }
   ]).popup({ window: win });
 }
 
@@ -2328,9 +2338,10 @@ function checkPin(pin) {
   return ok;
 }
 function lockApp() {
-  if (!hasPin()) { showMain(); send('pin:setup'); return; }
+  if (!hasPin()) { showMain(); send('pin:create'); return; }
   if (locked) return;
   locked = true;
+  settingsUntil = 0;
   if (findOpen) closeFind();
   for (const w of BrowserWindow.getAllWindows()) {
     if (w !== win && w.isVisible()) { hiddenByLock.add(w); w.hide(); }
@@ -2371,6 +2382,8 @@ async function unlockApp(pin) {
     startSessions();
   }
   locked = false;
+  // acabou de digitar o PIN: se estava nas configurações, continuam liberadas
+  if (activeTab() && activeTab().type === 'settings') settingsUntil = Date.now() + SETTINGS_GRACE;
   idleChanged();
   touchActivity();
   for (const w of hiddenByLock) if (!w.isDestroyed()) w.show();
@@ -2381,7 +2394,41 @@ async function unlockApp(pin) {
   if (wc) wc.focus();
   return { ok: true };
 }
+// ---- Configurações protegidas pelo PIN
+// O PIN é obrigatório (criado na primeira abertura). O bloqueio automático continua opcional, mas
+// entrar nas Configurações (onde ficam as mudanças e o backup) sempre pede o PIN. Depois de
+// digitado, vale por 10 minutos sem mexer nas configurações (ou até bloquear/fechar a aba).
+const SETTINGS_GRACE = 10 * 60000;
+let settingsUntil = 0;
+let pinAskActions = []; // o que fazer depois do PIN certo (ex.: abrir as configurações)
+function settingsOpen() { return !locked && hasPin() && Date.now() < settingsUntil; }
+function touchSettings() { if (settingsOpen()) settingsUntil = Date.now() + SETTINGS_GRACE; }
+function requirePin(action, reason) {
+  if (!hasPin()) { pinAskActions = []; send('pin:create'); return false; }
+  if (settingsOpen()) { touchSettings(); if (action) action(); return true; }
+  if (action && pinAskActions.length < 10) pinAskActions.push(action);
+  showMain();
+  send('pin:ask', reason || '');
+  return false;
+}
+function confirmPin(pin) {
+  const now = Date.now();
+  if (now < pinBlockedUntil) return { ok: false, wait: Math.ceil((pinBlockedUntil - now) / 1000) };
+  if (!checkPin(pin)) {
+    pinFails++;
+    if (pinFails >= 5) pinBlockedUntil = now + Math.min(300, 30 * (pinFails - 4)) * 1000;
+    return { ok: false, wait: pinBlockedUntil > now ? Math.ceil((pinBlockedUntil - now) / 1000) : 0 };
+  }
+  pinFails = 0;
+  settingsUntil = now + SETTINGS_GRACE;
+  const list = pinAskActions;
+  pinAskActions = [];
+  for (const a of list) setImmediate(() => { try { a(); } catch (e) { log('ação após PIN falhou', String(e)); } });
+  return { ok: true };
+}
+
 function setPin(current, next) {
+  if (next === null && !(current && current.__internal)) return { ok: false, error: 'O PIN é obrigatório e não pode ser removido (só trocado).' };
   if (hasPin() && !checkPin(current)) return { ok: false, error: 'PIN atual incorreto.' };
   if (next === null) {
     if (vaultOn()) disableVault(); // sem PIN não há cofre (os dados já estão abertos agora)
@@ -2619,7 +2666,12 @@ function applyTheme() {
   win.setBackgroundColor(th.bg);
 }
 
-async function setConfig(key, value) {
+const FREE_KEYS = new Set(['dock', 'order']); // arrastar ícones no início não pede PIN
+async function setConfig(key, value, fromUi) {
+  if (fromUi && !FREE_KEYS.has(key)) {
+    if (!settingsOpen()) { requirePin(() => setConfig(key, value), 'Configurações'); return; }
+    touchSettings();
+  }
   const allowed = ['confirmClose', 'restoreTabs', 'startWithWindows', 'startMinimized', 'notifications', 'flashTaskbar',
     'askDownload', 'hidden', 'dock', 'theme', 'iconSize', 'hwAccel', 'autoUpdateCheck', 'disablePasskeys', 'bgPlay',
     'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'spellLang', 'bgFreeze', 'audioSaver', 'linksInApp'];
@@ -2653,6 +2705,8 @@ async function setConfig(key, value) {
 function registerIpc() {
   // Bloqueado: a interface só pode desbloquear e abrir o navegador padrão
   const LOCK_ALLOWED = new Set(['ui:init', 'ui:unlock', 'ui:open-browser', 'ui:activity', 'ui:icon-chosen', 'ui:lock', 'ui:reset-all']);
+  const SETTINGS_CH = new Set(['ui:clear-all', 'ui:uninstall', 'ui:vault', 'ui:reset-perms', 'ui:open-logs', 'ui:pick-download-dir',
+    'ui:add-custom', 'ui:logout', 'ui:backup-export', 'ui:backup-import', 'ui:adblock-update']);
   const _on = ipcMain.on.bind(ipcMain);
   const _handle = ipcMain.handle.bind(ipcMain);
   // Segurança: mensagens "ui:" só valem vindas da interface do app (index.html local);
@@ -2664,14 +2718,25 @@ function registerIpc() {
   const trusted = (ch, e) => (ch.startsWith('ui:') ? fromUi(e) : ch.startsWith('web:') ? fromWeb(e) : true);
   const guard = (ch, e) => {
     if (!trusted(ch, e)) { log('bloqueado: mensagem IPC de origem não confiável', ch); return true; }
-    return locked && ch.startsWith('ui:') && !LOCK_ALLOWED.has(ch);
+    if (locked && ch.startsWith('ui:') && !LOCK_ALLOWED.has(ch)) return true;
+    // ações das Configurações: só com as configurações liberadas pelo PIN
+    if (SETTINGS_CH.has(ch)) {
+      if (!settingsOpen()) { log('pedindo PIN para', ch); requirePin(null, 'Configurações'); return true; }
+      touchSettings();
+    }
+    return false;
   };
   const on = (ch, fn) => _on(ch, (e, ...a) => (guard(ch, e) ? (ch === 'web:flags' ? (e.returnValue = {}) : undefined) : fn(e, ...a)));
   const handle = (ch, fn) => _handle(ch, (e, ...a) => (guard(ch, e) ? null : fn(e, ...a)));
   ipcMain.on = on;
   ipcMain.handle = handle;
   try { registerIpcInner(); } finally { ipcMain.on = _on; ipcMain.handle = _handle; }
-  _on('ui:activity', (e) => { if (!locked && fromUi(e)) touchActivity(); });
+  _on('ui:activity', (e) => {
+    if (locked || !fromUi(e)) return;
+    touchActivity();
+    const at = activeTab();
+    if (at && at.type === 'settings') touchSettings();
+  });
   _on('web:activity', (e) => { if (!locked && fromWeb(e)) touchActivity(); });
 }
 function registerIpcInner() {
@@ -2702,7 +2767,7 @@ function registerIpcInner() {
     if (action === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
     if (action === 'reload') wc.reload();
   });
-  ipcMain.handle('ui:set-config', (_e, key, value) => setConfig(key, value));
+  ipcMain.handle('ui:set-config', (_e, key, value) => setConfig(key, value, true));
   ipcMain.handle('ui:pick-download-dir', async () => {
     const r = await dialog.showOpenDialog(win, { title: 'Pasta de downloads', defaultPath: downloadDir(), properties: ['openDirectory', 'createDirectory'] });
     if (!r.canceled && r.filePaths[0]) { store.set('downloadDir', r.filePaths[0]); sendConfig(); }
@@ -2717,7 +2782,14 @@ function registerIpcInner() {
   ipcMain.on('ui:toggle-mobile', () => { const t = activeTab(); if (t && t.type === 'service') toggleMobile(t.serviceId); });
   ipcMain.on('ui:lock', () => lockApp());
   ipcMain.handle('ui:unlock', (_e, pin) => unlockApp(pin));
-  ipcMain.handle('ui:set-pin', (_e, current, next) => setPin(current, next));
+  ipcMain.handle('ui:set-pin', (_e, current, next) => {
+    if (next === null) return { ok: false, error: 'O PIN é obrigatório e não pode ser removido (só trocado).' };
+    return setPin(current, next);
+  });
+  ipcMain.handle('ui:pin-confirm', (_e, pin) => confirmPin(pin));
+  ipcMain.handle('ui:backup-export', (_e, password) => exportBackup(password));
+  ipcMain.handle('ui:backup-import', (_e, password) => importBackup(password));
+  ipcMain.on('ui:pin-cancel', () => { pinAskActions = []; });
   ipcMain.handle('ui:memory', () => memoryReport());
   ipcMain.on('web:nav', (e, dir) => {
     const wc = e.sender;
@@ -2792,9 +2864,10 @@ function registerIpcInner() {
 
 // Restaura as abas da última vez (com o cofre ativo, só depois de abrir os dados com o PIN)
 let sessionsStarted = false;
-function startSessions() {
+async function startSessions() {
   if (sessionsStarted) return;
   sessionsStarted = true;
+  await applyRestoredCookies(); // backup restaurado: devolve os logins antes de abrir as abas
   if (store.get('restoreTabs')) {
     const last = store.get('lastTabs') || [];
     for (const t of last) {
@@ -2808,6 +2881,153 @@ function startSessions() {
 }
 
 // ---------------------------------------------------------------------------
+// Backup: exportar e restaurar logins, dados dos sites e configurações
+// ---------------------------------------------------------------------------
+const backup = require('./backup');
+const RESTORE_DIR = path.join(app.getPath('userData'), 'Restaurar');
+const RESTORE_COOKIES = path.join(app.getPath('userData'), 'restaurar-cookies.dat');
+// configurações que são deste PC e não vêm do backup
+const LOCAL_KEYS = ['pinHash', 'pinSalt', 'pinN', 'vault', 'portableExe', 'windowBounds', 'maximized', 'pendingWipe', 'downloadDir'];
+let backupBusy = false;
+
+async function exportBackup(password) {
+  if (backupBusy) return { ok: false, error: 'Já existe um backup em andamento.' };
+  if (typeof password !== 'string' || password.length < 8) return { ok: false, error: 'A senha do backup precisa ter pelo menos 8 caracteres.' };
+  const d = new Date();
+  const name = `MultiSocial-backup-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.msbackup`;
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Salvar backup do MultiSocial', defaultPath: path.join(app.getPath('documents'), name),
+    filters: [{ name: 'Backup do MultiSocial', extensions: ['msbackup'] }]
+  });
+  if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+  backupBusy = true;
+  try {
+    send('backup:status', 'Juntando os logins…');
+    const config = { ...store.all() };
+    for (const k of LOCAL_KEYS) delete config[k];
+    const partitions = [];
+    const cookies = {};
+    for (const svc of allServices()) {
+      const name = partitionName(svc.id);
+      if (!fs.existsSync(path.join(PARTITIONS_DIR, name))) continue;
+      const ses = session.fromPartition(`persist:${name}`);
+      try { await ses.flushStorageData(); } catch {}
+      try { await ses.cookies.flushStore(); } catch {}
+      let list = [];
+      try { list = await ses.cookies.get({}); } catch {}
+      partitions.push(name);
+      cookies[name] = list;
+    }
+    const manifest = { version: 1, created: new Date().toISOString(), appVersion: app.getVersion(), config, cookies, partitions };
+    send('backup:status', 'Criptografando…');
+    const size = await backup.createBackup(r.filePath, password, manifest, PARTITIONS_DIR,
+      (_n, bytes) => send('backup:status', `Criptografando… ${Math.round(bytes / 1048576)} MB`));
+    log('backup criado', partitions.length, 'redes', size, 'bytes');
+    send('backup:status', '');
+    shell.showItemInFolder(r.filePath);
+    return { ok: true, file: r.filePath, size, count: partitions.length };
+  } catch (e) {
+    log('backup falhou', String(e && e.message || e));
+    send('backup:status', '');
+    return { ok: false, error: 'Não foi possível criar o backup: ' + String(e && e.message || e) };
+  } finally { backupBusy = false; }
+}
+
+async function importBackup(password) {
+  if (backupBusy) return { ok: false, error: 'Já existe um backup em andamento.' };
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Restaurar backup do MultiSocial', properties: ['openFile'],
+    filters: [{ name: 'Backup do MultiSocial', extensions: ['msbackup'] }]
+  });
+  if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+  backupBusy = true;
+  try {
+    send('backup:status', 'Conferindo o backup…');
+    const manifest = await backup.openBackup(r.filePaths[0], password, RESTORE_DIR);
+    send('backup:status', '');
+    const names = manifest.partitions.length;
+    const c = await dialog.showMessageBox(win, {
+      type: 'warning', message: 'Restaurar este backup?',
+      detail: `Backup de ${new Date(manifest.created).toLocaleString('pt-BR')} com ${names} rede(s).\n\n`
+        + 'Os logins e configurações atuais destas redes serão substituídos pelos do backup. O PIN deste computador continua o mesmo. '
+        + 'O app reinicia para concluir. Algumas redes (Google, Instagram) podem pedir para confirmar que é você.',
+      buttons: ['Restaurar e reiniciar', 'Cancelar'], defaultId: 0, cancelId: 1, noLink: true
+    });
+    if (c.response !== 0) { await fsp.rm(RESTORE_DIR, { recursive: true, force: true }).catch(() => {}); return { ok: false, canceled: true }; }
+    log('backup pronto para restaurar', names, 'redes');
+    relaunchApp();
+    exitApp(0);
+    return { ok: true };
+  } catch (e) {
+    send('backup:status', '');
+    if (String(e && e.message) === 'SENHA_INCORRETA') return { ok: false, error: 'Senha incorreta (ou o arquivo foi alterado).' };
+    log('restaurar backup falhou', String(e && e.message || e));
+    return { ok: false, error: 'Não foi possível abrir o backup: ' + String(e && e.message || e) };
+  } finally { backupBusy = false; }
+}
+
+// Na abertura seguinte, antes de qualquer rede carregar: troca as pastas das redes pelas do
+// backup e aplica as configurações. Os cookies são gravados por dentro do app (ficam
+// criptografados de novo com a proteção deste PC) em startSessions.
+function applyRestore() {
+  if (!fs.existsSync(path.join(RESTORE_DIR, 'PRONTO'))) {
+    try { fs.rmSync(RESTORE_DIR, { recursive: true, force: true }); } catch {}
+    return;
+  }
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(RESTORE_DIR, 'manifest.json'), 'utf8'));
+    const cfg = manifest.config || {};
+    for (const [k, v] of Object.entries(cfg)) if (!LOCAL_KEYS.includes(k)) store.set(k, v);
+    fs.mkdirSync(PARTITIONS_DIR, { recursive: true });
+    for (const name of manifest.partitions) {
+      if (!backup.NAME_RE.test(name)) continue;
+      const dest = path.join(PARTITIONS_DIR, name);
+      fs.rmSync(dest, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      try { fs.rmSync(path.join(VAULT_DIR, name + '.msv'), { force: true }); } catch {}
+      const src = path.join(RESTORE_DIR, 'p', name);
+      if (fs.existsSync(src)) fs.renameSync(src, dest); else fs.mkdirSync(dest, { recursive: true });
+    }
+    // cookies esperam a sessão abrir (com o cofre, só depois do PIN); guardados criptografados
+    const data = JSON.stringify(manifest.cookies || {});
+    fs.writeFileSync(RESTORE_COOKIES, safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(data) : Buffer.from(data));
+    store.saveNow();
+    log('backup restaurado', manifest.partitions.length, 'redes');
+  } catch (e) { log('falha ao aplicar backup', String(e && e.message || e)); }
+  try { fs.rmSync(RESTORE_DIR, { recursive: true, force: true }); } catch {}
+}
+async function applyRestoredCookies() {
+  if (!fs.existsSync(RESTORE_COOKIES)) return;
+  let all = {};
+  try {
+    const raw = fs.readFileSync(RESTORE_COOKIES);
+    all = JSON.parse(safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(raw) : raw.toString('utf8'));
+  } catch (e) { log('cookies do backup ilegíveis', String(e && e.message || e)); }
+  let ok = 0; let fail = 0;
+  for (const [name, list] of Object.entries(all)) {
+    if (!backup.NAME_RE.test(name) || !Array.isArray(list)) continue;
+    const ses = session.fromPartition(`persist:${name}`);
+    for (const ck of list) {
+      try {
+        const host = String(ck.domain || '').replace(/^\./, '');
+        if (!host) continue;
+        const det = {
+          url: `${ck.secure ? 'https' : 'http'}://${host}${ck.path || '/'}`,
+          name: ck.name, value: ck.value, path: ck.path || '/', secure: !!ck.secure, httpOnly: !!ck.httpOnly
+        };
+        if (!ck.hostOnly && !String(ck.name).startsWith('__Host-')) det.domain = ck.domain;
+        if (ck.expirationDate) det.expirationDate = ck.expirationDate;
+        if (ck.sameSite && ck.sameSite !== 'unspecified') det.sameSite = ck.sameSite;
+        await ses.cookies.set(det);
+        ok++;
+      } catch { fail++; }
+    }
+    try { await ses.cookies.flushStore(); } catch {}
+  }
+  log('cookies do backup aplicados', ok, 'falharam', fail);
+  try { fs.rmSync(RESTORE_COOKIES, { force: true }); } catch {}
+}
+
+// ---------------------------------------------------------------------------
 // Ciclo de vida
 // ---------------------------------------------------------------------------
 app.on('second-instance', () => showMain());
@@ -2816,9 +3036,12 @@ app.on('window-all-closed', () => { if (quitting) app.quit(); });
 
 app.whenReady().then(() => {
   store.finishLoad(safeStorage);
+  // quem ainda não tem PIN nunca usou o bloqueio: com o PIN obrigatório, o bloqueio ao abrir começa desligado
+  if (!hasPin()) store.set('lockOnStart', false);
   startLog(safeStorage);
   if (store.loadError()) log('config anterior não pôde ser lido (outro PC/usuário?)', store.loadError());
   wipePending();
+  applyRestore();
   installDictionary();
   applySpell(session.defaultSession);
   Menu.setApplicationMenu(null);

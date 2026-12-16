@@ -138,7 +138,7 @@
 
       <section>
         <h2>Bloqueio por PIN</h2>
-        <div class="row"><span><b>PIN de acesso</b><small id="pin-status">Nenhum PIN definido.</small></span><span class="btns"><button class="btn primary" id="pin-set">Definir PIN</button><button class="btn danger" id="pin-remove">Remover</button></span></div>
+        <div class="row"><span><b>PIN de acesso</b><small id="pin-status">Nenhum PIN definido.</small></span><span class="btns"><button class="btn primary" id="pin-set">Alterar PIN</button></span></div>
         <div class="row"><span><b>Cofre (criptografar dados das redes)</b><small id="vault-status">Com o app fechado, os logins e conversas guardadas ficam criptografados com o seu PIN. Abrir e fechar o app demora alguns segundos a mais. Com o cofre, o app sempre pede o PIN ao abrir. Se esquecer o PIN, os dados não podem ser recuperados (só começar do zero pela lixeira da tela de bloqueio).</small></span><button class="btn" id="vault-btn">Ativar</button></div>
         <label class="row"><span><b>Bloquear ao abrir o app</b></span><input type="checkbox" class="switch" id="set-lockOnStart"></label>
         <label class="row"><span><b>Bloquear ao minimizar</b></span><input type="checkbox" class="switch" id="set-lockOnHide"></label>
@@ -205,6 +205,12 @@
         <h2>Atualizações</h2>
         <div class="row"><span><b>Verificar atualizações</b><small id="cur-version">—</small></span><button class="btn primary" id="check-updates">Verificar agora</button></div>
         <label class="row"><span><b>Verificar automaticamente</b><small>Ao abrir o app e a cada 6 horas. Avisa quando houver versão nova.</small></span><input type="checkbox" class="switch" id="set-autoUpdateCheck"></label>
+      </section>
+
+      <section>
+        <h2>Backup</h2>
+        <p class="muted">Guarda num arquivo os logins de todas as redes, os dados que os sites salvam (como as conversas do WhatsApp Web) e as configurações, para levar a outro computador ou restaurar depois de formatar. A maioria das redes volta logada direto; algumas (Google, Instagram) podem pedir para confirmar que é você. <b>O arquivo vale como todos os seus logins juntos: guarde-o bem e não envie a ninguém.</b></p>
+        <div class="row"><span><b>Criar backup</b><small id="backup-status">Protegido por uma senha que você escolhe (sem ela o arquivo é ilegível).</small></span><span class="btns"><button class="btn primary" id="backup-export">Criar backup</button><button class="btn" id="backup-import">Restaurar backup</button></span></div>
       </section>
 
       <section>

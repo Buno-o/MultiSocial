@@ -439,9 +439,8 @@ function renderSettings() {
   const list = $('#svc-list');
   list.innerHTML = '';
   const hidden = new Set(config.hidden || []);
-  $('#pin-status').textContent = config.hasPin ? 'PIN definido. Clique no cadeado (barra superior) para bloquear.' : 'Nenhum PIN definido.';
+  $('#pin-status').textContent = 'Protege as Configurações e o backup. Clique no cadeado (barra superior) para bloquear o app quando quiser.';
   $('#pin-set').textContent = config.hasPin ? 'Alterar PIN' : 'Definir PIN';
-  $('#pin-remove').classList.toggle('hidden', !config.hasPin);
   // opções que dependem do PIN ficam desativadas enquanto não houver PIN
   for (const id of ['lockOnStart', 'lockOnHide', 'hideNotifWhenLocked', 'autoLockMinutes']) {
     const inp = $('#set-' + id);
@@ -587,21 +586,115 @@ function showPinModal() {
     back.remove();
   });
 }
-async function removePin() {
-  const back = el('div', 'modal-back');
-  back.innerHTML = `<form class="modal"><h3>Remover PIN</h3><div class="custom-fields"><input type="password" name="cur" inputmode="numeric" maxlength="8" placeholder="PIN atual" autocomplete="off" required></div>
-    <small class="error"></small><div class="actions"><button type="button" class="btn" data-cancel>Cancelar</button><button class="btn danger">Remover</button></div></form>`;
+// PIN obrigatório: criado na primeira abertura (não dá para pular)
+let createOpen = false;
+function showCreatePin() {
+  if (createOpen || config.hasPin) return;
+  createOpen = true;
+  const back = el('div', 'modal-back pin-create');
+  back.innerHTML = `
+    <form class="modal">
+      <h3>Crie o seu PIN</h3>
+      <p class="modal-text">O PIN protege as <b>Configurações</b> (onde ficam as mudanças e o backup) e serve para bloquear o app quando você quiser.
+        O app <b>não</b> vai se bloquear sozinho: isso só acontece se você ativar em Configurações.</p>
+      <p class="modal-text warn"><b>Anote o PIN e guarde em lugar seguro.</b> Sem ele não dá para entrar nas Configurações nem restaurar backups; a única saída é apagar tudo e começar do zero.</p>
+      <div class="custom-fields">
+        <input type="password" name="pin" aria-label="Novo PIN" inputmode="numeric" maxlength="8" placeholder="PIN (4 a 8 números)" autocomplete="off" required>
+        <input type="password" name="pin2" aria-label="Confirmar PIN" inputmode="numeric" maxlength="8" placeholder="Confirmar PIN" autocomplete="off" required>
+      </div>
+      <label class="check"><input type="checkbox" name="saved" required> Anotei o meu PIN</label>
+      <small class="error"></small>
+      <div class="actions"><button class="btn primary">Criar PIN</button></div>
+    </form>`;
   document.body.appendChild(back);
   const f = back.querySelector('form');
-  f.cur.focus();
-  back.querySelector('[data-cancel]').onclick = () => back.remove();
+  setTimeout(() => f.pin.focus(), 50);
+  f.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.preventDefault(); });
   f.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const r = await ms.invoke('ui:set-pin', f.cur.value, null);
-    if (!r.ok) { back.querySelector('.error').textContent = r.error; return; }
+    const err = back.querySelector('.error');
+    if (!/^\d{4,8}$/.test(f.pin.value)) { err.textContent = 'O PIN deve ter de 4 a 8 números.'; return; }
+    if (f.pin.value !== f.pin2.value) { err.textContent = 'Os PINs não conferem.'; return; }
+    const r = await ms.invoke('ui:set-pin', '', f.pin.value);
+    if (!r.ok) { err.textContent = r.error; return; }
     back.remove();
+    createOpen = false;
   });
 }
+ms.on('pin:create', showCreatePin);
+
+// Pedido de PIN para entrar nas Configurações (ou sair de uma conta, excluir um site...)
+let askOpen = null;
+function showPinAsk(reason) {
+  if (askOpen) { askOpen.querySelector('input').focus(); return; }
+  const back = el('div', 'modal-back');
+  askOpen = back;
+  back.innerHTML = `
+    <form class="modal">
+      <h3>Digite o seu PIN</h3>
+      <p class="modal-text">${reason ? `Para acessar: <b>${String(reason).replace(/[<>&"]/g, '')}</b>.` : 'Confirme o PIN para continuar.'}</p>
+      <div class="custom-fields"><input type="password" name="pin" aria-label="PIN" inputmode="numeric" maxlength="8" placeholder="PIN" autocomplete="off" required></div>
+      <small class="error"></small>
+      <div class="actions"><button type="button" class="btn link" data-forgot>Esqueci o PIN</button><button type="button" class="btn" data-cancel>Cancelar</button><button class="btn primary">Entrar</button></div>
+    </form>`;
+  document.body.appendChild(back);
+  const f = back.querySelector('form');
+  setTimeout(() => f.pin.focus(), 50);
+  const close = () => { back.remove(); askOpen = null; };
+  back.querySelector('[data-cancel]').onclick = () => { ms.send('ui:pin-cancel'); close(); };
+  back.querySelector('[data-forgot]').onclick = () => { ms.send('ui:pin-cancel'); close(); ms.send('ui:reset-all'); };
+  f.addEventListener('keydown', (e) => { if (e.key === 'Escape') { ms.send('ui:pin-cancel'); close(); } });
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await ms.invoke('ui:pin-confirm', f.pin.value);
+    if (r.ok) { close(); return; }
+    f.pin.value = '';
+    back.querySelector('.error').textContent = r.wait ? `Muitas tentativas. Aguarde ${r.wait}s.` : 'PIN incorreto.';
+  });
+}
+ms.on('pin:ask', showPinAsk);
+
+// ------------------------------------------------------------------ Backup
+function backupModal(mode) {
+  const exp = mode === 'export';
+  const back = el('div', 'modal-back');
+  back.innerHTML = `
+    <form class="modal">
+      <h3>${exp ? 'Criar backup' : 'Restaurar backup'}</h3>
+      <p class="modal-text">${exp
+        ? 'Escolha uma senha para o arquivo (mínimo 8 caracteres). <b>Sem essa senha o backup não pode ser restaurado</b>, e com ela qualquer pessoa entra nas suas contas.'
+        : 'Digite a senha do backup. Em seguida, escolha o arquivo .msbackup.'}</p>
+      <div class="custom-fields">
+        <input type="password" name="pw" aria-label="Senha do backup" placeholder="Senha do backup" autocomplete="new-password" required>
+        ${exp ? '<input type="password" name="pw2" aria-label="Confirmar senha" placeholder="Confirmar senha" autocomplete="new-password" required>' : ''}
+      </div>
+      <small class="error"></small>
+      <div class="actions"><button type="button" class="btn" data-cancel>Cancelar</button><button class="btn primary">${exp ? 'Escolher onde salvar' : 'Escolher arquivo'}</button></div>
+    </form>`;
+  document.body.appendChild(back);
+  const f = back.querySelector('form');
+  setTimeout(() => f.pw.focus(), 50);
+  back.querySelector('[data-cancel]').onclick = () => back.remove();
+  f.addEventListener('keydown', (e) => { if (e.key === 'Escape') back.remove(); });
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = back.querySelector('.error');
+    if (exp && f.pw.value.length < 8) { err.textContent = 'A senha precisa ter pelo menos 8 caracteres.'; return; }
+    if (exp && f.pw.value !== f.pw2.value) { err.textContent = 'As senhas não conferem.'; return; }
+    const btn = f.querySelector('.btn.primary');
+    btn.disabled = true;
+    err.textContent = '';
+    const r = await ms.invoke(exp ? 'ui:backup-export' : 'ui:backup-import', f.pw.value).catch(() => ({ ok: false, error: 'Erro inesperado.' }));
+    btn.disabled = false;
+    if (!r || r.canceled) return;
+    if (!r.ok) { err.textContent = r.error || 'Não foi possível concluir.'; return; }
+    back.remove();
+    if (exp) $('#backup-status').textContent = `Backup criado: ${r.count} rede(s), ${Math.max(1, Math.round(r.size / 1048576))} MB.`;
+  });
+}
+$('#backup-export').onclick = () => backupModal('export');
+$('#backup-import').onclick = () => backupModal('import');
+ms.on('backup:status', (txt) => { if (txt) $('#backup-status').textContent = txt; document.querySelectorAll('.modal .error').forEach((e) => { if (txt) e.textContent = txt; }); });
 function vaultModal() {
   const on = !config.vaultOn;
   const back = el('div', 'modal-back');
@@ -623,8 +716,7 @@ function vaultModal() {
 }
 $('#vault-btn').onclick = () => { if (config.hasPin) vaultModal(); };
 $('#pin-set').onclick = showPinModal;
-$('#pin-remove').onclick = removePin;
-ms.on('pin:setup', () => { ms.send('ui:open-settings'); setTimeout(showPinModal, 120); });
+ms.on('pin:setup', showCreatePin);
 
 function setLocked(on) {
   $('#lockscreen').classList.toggle('hidden', !on);
@@ -724,6 +816,7 @@ ms.on('downloads', (d) => {
   renderTabs();
   setClockRunning(tabState.active === 'home');
   if (init.locked) setLocked(true);
+  if (!config.hasPin) showCreatePin(); // primeira abertura: PIN obrigatório
 })();
 
 // uso do app (bloqueio automático por inatividade)
