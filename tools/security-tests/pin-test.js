@@ -1,0 +1,21 @@
+const { app } = require('electron'); const fs=require('fs'); const sleep=(ms)=>new Promise(r=>setTimeout(r,ms));
+app.whenReady().then(async () => {
+  await sleep(3000); const m = global.__ms; const w = m.win(); const ui = (js) => w.webContents.executeJavaScript(js);
+  console.log('R 1ª abertura: modal de criar PIN?', await ui(`!!document.querySelector('.pin-create')`));
+  fs.writeFileSync('/tmp/cpu/pin-create.png', (await w.webContents.capturePage()).toPNG());
+  await ui(`(()=>{const f=document.querySelector('.pin-create form'); f.pin.value='1234'; f.pin2.value='1234'; f.saved.checked=true; f.requestSubmit(); return 1})()`); await sleep(800);
+  console.log('R PIN criado:', !!m.store.get('pinHash'), '| modal fechou:', await ui(`!document.querySelector('.pin-create')`), '| lockOnStart:', m.store.get('lockOnStart'));
+  console.log('R tentar remover PIN pela interface:', JSON.stringify(await ui(`ms.invoke('ui:set-pin','1234',null)`)));
+  await ui(`ms.send('ui:open-settings')`); await sleep(600);
+  console.log('R abrir Configurações -> pediu PIN?', await ui(`!!document.querySelector('[data-forgot]')`), '| aba ativa:', m.activeType());
+  fs.writeFileSync('/tmp/cpu/pin-ask.png', (await w.webContents.capturePage()).toPNG());
+  console.log('R set-config sem PIN (tema) aplicou?', (await ui(`ms.invoke('ui:set-config','theme','light').then(()=>1)`), m.store.get('theme')));
+  console.log('R set-config livre (dock):', (await ui(`ms.invoke('ui:set-config','dock',['whatsapp']).then(()=>1)`), JSON.stringify(m.store.get('dock'))));
+  console.log('R PIN errado:', JSON.stringify(await ui(`ms.invoke('ui:pin-confirm','0000')`)));
+  console.log('R PIN certo:', JSON.stringify(await ui(`ms.invoke('ui:pin-confirm','1234')`))); await sleep(500);
+  console.log('R depois do PIN: aba ativa', m.activeType(), '| tema mudou (ação pendente era abrir configs):', m.store.get('theme'));
+  await ui(`ms.invoke('ui:set-config','theme','light')`); console.log('R set-config com configs liberadas:', m.store.get('theme'));
+  m.lockApp(); await sleep(200); await m.unlockApp('1234'); console.log('R após bloquear/desbloquear na aba de configs, continua liberado?', m.settingsOpen());
+  m.closeSettings(); console.log('R fechou a aba de configs -> liberado?', m.settingsOpen());
+  app.exit(0);
+});

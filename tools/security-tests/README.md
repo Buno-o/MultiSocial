@@ -55,3 +55,9 @@ Testes do executável empacotado (`npx electron-builder --linux dir`): `ELECTRON
 ## Cofre e dados criptografados (v1.10.0)
 
 `cofre-test.js` (roda só com Node): conteúdo do cofre ilegível (C10), cofre adulterado recusado (C11), chave errada recusada (C12) e abertura com a chave certa devolvendo os arquivos idênticos (C13). Também testados com o app: config.dat e log ilegíveis sem a conta do Windows, rede não abre com o cofre fechado, PIN errado não abre o cofre, troca de PIN, reabrir o app enquanto o cofre ainda está sendo selado, auxiliar do cofre recusando chave que não confere e opções de depuração.
+
+## PIN obrigatório, backup e bloqueador (v1.11.0)
+
+- `pin-test.js`: primeira abertura exige criar PIN; PIN não pode ser removido; Configurações, mudanças de configuração (exceto arrastar ícones do início), sair da conta e excluir site pedem o PIN, conferido no processo principal.
+- `backup-test.js` (fases A, B1, B2 com `PHASE=`): backup sem PIN liberado é recusado, senha curta recusada, arquivo sem nenhum dado legível, senha errada recusada, restauração devolve cookies (inclusive httpOnly), dados dos sites e configurações, mantendo o PIN do PC.
+- Bloqueador: anúncio (doubleclick) bloqueado, Awin e Lomadee liberados, anúncio escondido por filtro cosmético, também no executável empacotado.

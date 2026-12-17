@@ -1,3 +1,14 @@
+## Novidades da v1.11.0 — PIN obrigatório, backup, bloqueador de anúncios e menos processador
+
+- **PIN obrigatório**: na primeira abertura o app pede para criar um PIN (anote e guarde!). Ele protege as Configurações, o backup, "Sair da conta" e excluir sites. O app **não** se bloqueia sozinho, a não ser que você ative isso nas Configurações. Esqueceu o PIN? "Esqueci o PIN" ou a lixeira da tela de bloqueio apagam tudo e o app começa do zero.
+- **Backup** (Configurações → Backup): salva num arquivo protegido por senha os logins de todas as redes, os dados dos sites (como as conversas do WhatsApp Web) e as configurações. Serve para outro computador ou depois de formatar. A maioria das redes volta logada direto; algumas (Google, Instagram) podem pedir para confirmar que é você.
+- **Bloqueador de anúncios** (pergunta na primeira abertura): as mesmas listas do uBlock Origin, sem as de "Aborrecimentos" (que quebram funções dos sites), com exceção para links de afiliados (Awin, Lomadee, Mercado Livre, KaBuM). Dá para desligar numa rede pelo botão direito na aba ou no ícone.
+- **Links no app** (Configurações → Redes sociais): desligado numa rede, os links dela abrem sempre no navegador padrão, venham de onde vierem (ex.: link do YouTube recebido no WhatsApp).
+- **Menos processador em segundo plano**: com o app minimizado ou bloqueado, as redes que não são mensageiros são congeladas (zero processador) e o som parado das páginas é pausado. WhatsApp, Telegram, Discord, Gmail e redes marcadas como "Ativa" continuam avisando normalmente.
+- O círculo de carregamento que girava escondido atrás das páginas (gastando processador o tempo todo) foi corrigido.
+- "Uso de memória e processador" mostra quanto cada rede gasta.
+- Correções encontradas pelos testes: regras de links mais consistentes, github.com só abre no app nas páginas de login, reordenar abas não perde abas, acessibilidade nos campos.
+
 ## Novidades da v1.10.0 — dados criptografados e começar do zero
 
 - **Cofre (opcional)**: em Configurações → Bloqueio por PIN → Cofre. Com o app fechado, os logins e dados de todas as redes ficam criptografados com o seu PIN (AES-256). Sem o PIN, os arquivos são ilegíveis, mesmo copiados para outro PC.
