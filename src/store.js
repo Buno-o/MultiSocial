@@ -25,9 +25,9 @@ const DEFAULTS = {
   micMode: 'natural',         // 'natural' | 'balanced' | 'studio' | 'site' (processamento do microfone)
   micDriverProcessing: true,  // usa a redução de ruído do driver/Windows (desliga captura RAW do Chromium)
   externalLinks: true,        // links para outros sites abrem no navegador padrão
-  linksInApp: {},
+  linksInApp: {},             // { serviceId: false } = links desse site sempre no navegador padrão
   adblock: null,               // bloqueador de anúncios: null = ainda não perguntou
-  adblockOff: {},             // { serviceId: true } = bloqueador desligado nessa rede             // { serviceId: false } = links desse site sempre no navegador padrão
+  adblockOff: {},             // { serviceId: true } = bloqueador desligado nessa rede
   bgFreeze: true,             // congela redes (não mensageiros) com o app minimizado/bloqueado
   audioSaver: true,           // pausa o áudio parado das páginas em segundo plano
   suspendMinutes: 15,         // suspende abas inativas (0 = nunca) para economizar RAM

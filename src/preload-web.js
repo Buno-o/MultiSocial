@@ -34,6 +34,10 @@ if (flags.audioSaver) {
         if (window.webkitAudioContext) window.webkitAudioContext = AudioContext;
         const S = window.AudioScheduledSourceNode && window.AudioScheduledSourceNode.prototype;
         if (S && S.start) { const st = S.start; S.start = function (...a) { wake(); return st.apply(this, a); }; }
+        // <audio>/<video> fora da página (ex.: new Audio(som).play(), comum em sons de notificação):
+        // o evento "play" deles não chega ao document, então acorda já na chamada
+        const MP = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
+        if (MP && MP.play) { const pl = MP.play; MP.play = function (...a) { wake(); return pl.apply(this, a); }; }
         // vídeo/áudio começando a tocar (os eventos de mídia não sobem, mas passam na captura)
         document.addEventListener('play', wake, true);
         document.addEventListener('playing', wake, true);

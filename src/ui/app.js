@@ -672,7 +672,7 @@ function askAdblock() {
   back.innerHTML = `
     <div class="modal">
       <h3>Ativar o bloqueador de anúncios?</h3>
-      <p class="modal-text">Bloqueia anúncios, rastreadores e sites de golpe em todas as redes, com as mesmas listas do uBlock Origin (configuradas para não quebrar funções dos sites). Links de afiliados continuam funcionando.</p>
+      <p class="modal-text">Bloqueia anúncios, rastreadores e conteúdos de sites de golpe e malware em todas as redes, com as mesmas listas do uBlock Origin (configuradas para não quebrar funções dos sites). Links de afiliados continuam funcionando.</p>
       <p class="modal-text">Dá para mudar depois em Configurações, ou desligar só numa rede pelo botão direito.</p>
       <div class="actions"><button class="btn" data-no>Não, obrigado</button><button class="btn primary" data-yes>Ativar bloqueador</button></div>
     </div>`;
@@ -767,6 +767,9 @@ function setLocked(on) {
   }
   document.querySelectorAll('.modal-back').forEach((m) => { m.inert = !!on; });
   document.querySelectorAll('.modal-back').forEach((m) => m.remove());
+  // os pedidos removidos acima precisam poder abrir de novo depois do desbloqueio
+  askOpen = null;
+  adAskOpen = false;
   if (on) { $('#unlock-pin').value = ''; $('#unlock-error').textContent = ''; setTimeout(() => $('#unlock-pin').focus(), 50); }
 }
 ms.on('lock', setLocked);

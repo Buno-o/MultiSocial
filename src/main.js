@@ -161,14 +161,18 @@ function serviceDomains(serviceId) {
   try { list.add(baseDomain(new URL(svc.url).hostname)); } catch {}
   return [...list];
 }
+function isAuthPage(u) {
+  const host = u.hostname.toLowerCase();
+  if (AUTH_HOSTS.includes(host)) return true;
+  const base = baseDomain(host);
+  return AUTH_PATHS.some(([d, p]) => base === d && u.pathname.startsWith(p));
+}
 function isInternal(serviceId, url) {
   let u;
   try { u = new URL(url); } catch { return true; }
   if (!/^https?:$/.test(u.protocol)) return true;
+  if (isAuthPage(u)) return true;
   const host = u.hostname.toLowerCase();
-  if (AUTH_HOSTS.includes(host)) return true;
-  const base = baseDomain(host);
-  if (AUTH_PATHS.some(([d, p]) => base === d && u.pathname.startsWith(p))) return true;
   return serviceDomains(serviceId).some((d) => host === d || host.endsWith('.' + d));
 }
 // desembrulha links "l.facebook.com/l.php?u=...", "google.com/url?q=..." etc.
@@ -1212,7 +1216,8 @@ function closeTab(id) {
   }
   if (fullscreenTab === t) { fullscreenTab = null; win.setFullScreen(false); }
   if (activeId === id) {
-    const next = tabs[idx] || tabs[idx - 1];
+    let next = tabs[idx] || tabs[idx - 1];
+    if (next && next.type === 'settings' && !settingsOpen()) next = null; // não pede o PIN só por fechar uma aba
     activateTab(next ? next.id : 'home');
   } else sendTabs();
 }
@@ -1339,10 +1344,17 @@ function wireWebContents(wc, ctx) {
     if (!/^https?:/i.test(url)) return;
     // "Links no app" desligado para o site de destino vale também na mesma aba, mesmo quando a
     // rede atual conhece aquele domínio (ex.: Instagram abrindo facebook.com)
+    // (páginas de login, como "Entrar com o Facebook", continuam na aba para o login funcionar)
     {
       const real = unwrapLink(url);
       const owner = ownerOf(real, ctx.serviceId);
-      if (owner && owner !== ctx.serviceId && !linksInApp(owner)) { e.preventDefault(); openInBrowser(real); return; }
+      let auth = false;
+      try { auth = isAuthPage(new URL(real)); } catch {}
+      if (owner && owner !== ctx.serviceId && !linksInApp(owner) && !auth) {
+        e.preventDefault();
+        if (rateAllow(wc, 'open', 5, 5000)) openInBrowser(real); // mesmo limite anti-avalanche do routeLink
+        return;
+      }
     }
     if (isInternal(ctx.serviceId, url)) {
       const real = unwrapLink(url);
@@ -2293,7 +2305,7 @@ async function setTabFrozenNow(t, on) {
 // uma operação por aba de cada vez: congelar/descongelar em sequência, sempre para o estado mais recente
 function setTabFrozen(t, on) {
   t.frozenWant = on;
-  t.freezeChain = (t.freezeChain || Promise.resolve()).then(() => (t.frozenWant === on ? setTabFrozenNow(t, on) : null));
+  t.freezeChain = (t.freezeChain || Promise.resolve()).then(() => (t.frozenWant === on ? setTabFrozenNow(t, on) : null)).catch(() => {});
   return t.freezeChain;
 }
 function applyIdle() {
@@ -2301,7 +2313,8 @@ function applyIdle() {
   const idle = appIdle() && store.get('bgFreeze') !== false;
   const jobs = [];
   for (const t of tabs) {
-    if (!t.view) { frozenTabs.delete(t.id); continue; }
+    // aba suspensa (página fechada): esquece o estado, senão a página nova nunca mais congela
+    if (!t.view) { frozenTabs.delete(t.id); t.frozenWant = undefined; t.dbgOwn = false; continue; }
     const want = idle && canFreeze(t);
     const cur = t.frozenWant === undefined ? frozenTabs.has(t.id) : t.frozenWant;
     if (want !== cur) jobs.push(setTabFrozen(t, want));
@@ -2342,10 +2355,11 @@ function checkPin(pin) {
   return ok;
 }
 function lockApp() {
-  if (!hasPin()) { showMain(); send('pin:create'); return; }
+  if (!hasPin()) { showPinPrompt('pin:create'); return; }
   if (locked) return;
   locked = true;
   settingsUntil = 0;
+  pinAskActions = []; // o pedido de PIN some com o bloqueio: o que estava esperando não roda depois
   if (findOpen) closeFind();
   for (const w of BrowserWindow.getAllWindows()) {
     if (w !== win && w.isVisible()) { hiddenByLock.add(w); w.hide(); }
@@ -2407,12 +2421,19 @@ let settingsUntil = 0;
 let pinAskActions = []; // o que fazer depois do PIN certo (ex.: abrir as configurações)
 function settingsOpen() { return !locked && hasPin() && Date.now() < settingsUntil; }
 function touchSettings() { if (settingsOpen()) settingsUntil = Date.now() + SETTINGS_GRACE; }
+// A janela do PIN é da interface; a página da aba ativa fica por cima dela e a esconderia.
+// Por isso, com uma rede aberta, volta para o início antes de pedir.
+function showPinPrompt(ch, reason) {
+  const t = activeTab();
+  if (t && t.view && !locked) activateTab('home');
+  showMain();
+  send(ch, reason);
+}
 function requirePin(action, reason) {
-  if (!hasPin()) { pinAskActions = []; send('pin:create'); return false; }
+  if (!hasPin()) { pinAskActions = []; showPinPrompt('pin:create'); return false; }
   if (settingsOpen()) { touchSettings(); if (action) action(); return true; }
   if (action && pinAskActions.length < 10) pinAskActions.push(action);
-  showMain();
-  send('pin:ask', reason || '');
+  showPinPrompt('pin:ask', reason || '');
   return false;
 }
 function confirmPin(pin) {
@@ -2802,10 +2823,14 @@ function registerIpcInner() {
     if (on) startAdblock();
     sendConfig();
   });
-  ipcMain.handle('ui:adblock-update', async () => { startAdblock(); try { return { ok: true, ...(await adblock.update(true)) }; } catch (e) { return { ok: false, error: String(e && e.message || e) }; } });
+  ipcMain.handle('ui:adblock-update', async () => {
+    if (store.get('adblock') !== true) return { ok: false, error: 'O bloqueador está desligado.' }; // sem o motor iniciado, gravaria as listas fora da pasta do app
+    startAdblock();
+    try { return { ok: true, ...(await adblock.update(true)) }; } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+  });
   ipcMain.handle('ui:backup-export', (_e, password) => exportBackup(password));
   ipcMain.handle('ui:backup-import', (_e, password) => importBackup(password));
-  ipcMain.on('ui:pin-cancel', () => { pinAskActions = []; });
+  ipcMain.on('ui:pin-cancel', () => { pinAskActions = []; sendConfig(); });
   ipcMain.handle('ui:memory', () => memoryReport());
   ipcMain.on('web:nav', (e, dir) => {
     const wc = e.sender;
@@ -2883,17 +2908,15 @@ let sessionsStarted = false;
 async function startSessions() {
   if (sessionsStarted) return;
   sessionsStarted = true;
+  // lê as abas antes de esperar os cookies: enquanto isso, saveTabs() grava a lista ainda vazia
+  const last = store.get('restoreTabs') ? (store.get('lastTabs') || []) : [];
   await applyRestoredCookies(); // backup restaurado: devolve os logins antes de abrir as abas
-  if (store.get('restoreTabs')) {
-    const last = store.get('lastTabs') || [];
-    for (const t of last) {
-      if (!getService(t.serviceId)) continue;
-      // mensageiros carregam já (notificações); o resto só quando abrir a aba
-      const lazy = store.get('lazyTabs') !== false && !keepAlive(t.serviceId);
-      createServiceTab(t.serviceId, t.url || undefined, { activate: false, lazy });
-    }
+  for (const t of last) {
+    if (!getService(t.serviceId)) continue;
+    // mensageiros carregam já (notificações); o resto só quando abrir a aba
+    const lazy = store.get('lazyTabs') !== false && !keepAlive(t.serviceId);
+    createServiceTab(t.serviceId, t.url || undefined, { activate: false, lazy });
   }
-
 }
 
 // ---------------------------------------------------------------------------
@@ -2997,6 +3020,9 @@ async function importBackup(password) {
       buttons: ['Restaurar e reiniciar', 'Cancelar'], defaultId: 0, cancelId: 1, noLink: true
     });
     if (c.response !== 0) { await fsp.rm(RESTORE_DIR, { recursive: true, force: true }).catch(() => {}); return { ok: false, canceled: true }; }
+    // só agora marca para aplicar na próxima abertura (antes, fechar o app com a pergunta aberta
+    // restaurava o backup sem confirmação)
+    await fsp.writeFile(path.join(RESTORE_DIR, 'PRONTO'), '1');
     log('backup pronto para restaurar', names, 'redes');
     relaunchApp();
     exitApp(0);
@@ -3020,15 +3046,36 @@ function applyRestore() {
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(RESTORE_DIR, 'manifest.json'), 'utf8'));
     const cfg = manifest.config || {};
-    for (const [k, v] of Object.entries(cfg)) if (!LOCAL_KEYS.includes(k)) store.set(k, v);
+    const curGen = { ...(store.get('gen') || {}) };
+    for (const [k, v] of Object.entries(cfg)) if (!LOCAL_KEYS.includes(k) && k !== 'gen') store.set(k, v);
+    // pasta de cada rede ("geração" do login): só muda nas redes que vieram no backup. Antes, as
+    // outras redes deste PC passavam a apontar para uma pasta inexistente (deslogavam) e as pastas
+    // antigas das redes restauradas ficavam esquecidas no disco.
+    const gen = { ...curGen };
+    const bGen = (cfg.gen && typeof cfg.gen === 'object') ? cfg.gen : {};
+    for (const id of new Set([...Object.keys(curGen), ...Object.keys(bGen)])) {
+      const g = Number(bGen[id]) || 0;
+      const name = g ? `ms-${id}-g${g}` : `ms-${id}`;
+      if (!manifest.partitions.includes(name)) continue;
+      const old = (curGen[id] || 0) ? `ms-${id}-g${curGen[id]}` : `ms-${id}`;
+      if (old !== name && backup.NAME_RE.test(old)) {
+        wipeDir(path.join(PARTITIONS_DIR, old));
+        try { fs.rmSync(path.join(VAULT_DIR, old + '.msv'), { force: true }); } catch {}
+      }
+      if (g) gen[id] = g; else delete gen[id];
+    }
+    store.set('gen', gen);
     fs.mkdirSync(PARTITIONS_DIR, { recursive: true });
     for (const name of manifest.partitions) {
       if (!backup.NAME_RE.test(name)) continue;
-      const dest = path.join(PARTITIONS_DIR, name);
-      fs.rmSync(dest, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-      try { fs.rmSync(path.join(VAULT_DIR, name + '.msv'), { force: true }); } catch {}
-      const src = path.join(RESTORE_DIR, 'p', name);
-      if (fs.existsSync(src)) fs.renameSync(src, dest); else fs.mkdirSync(dest, { recursive: true });
+      // uma rede que falhar (arquivo em uso) não impede as outras nem os cookies
+      try {
+        const dest = path.join(PARTITIONS_DIR, name);
+        fs.rmSync(dest, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+        try { fs.rmSync(path.join(VAULT_DIR, name + '.msv'), { force: true }); } catch {}
+        const src = path.join(RESTORE_DIR, 'p', name);
+        if (fs.existsSync(src)) fs.renameSync(src, dest); else fs.mkdirSync(dest, { recursive: true });
+      } catch (e) { log('falha ao restaurar a pasta', name, String(e && e.message || e)); }
     }
     // cookies esperam a sessão abrir (com o cofre, só depois do PIN); guardados criptografados
     const data = JSON.stringify(manifest.cookies || {});
@@ -3077,13 +3124,16 @@ app.on('second-instance', () => showMain());
 app.on('before-quit', () => { quitting = true; saveTabs(); store.saveNow(); sealOnExit(); });
 app.on('window-all-closed', () => { if (quitting) app.quit(); });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   store.finishLoad(safeStorage);
   // quem ainda não tem PIN nunca usou o bloqueio: com o PIN obrigatório, o bloqueio ao abrir começa desligado
   if (!hasPin()) store.set('lockOnStart', false);
   startLog(safeStorage);
   if (store.loadError()) log('config anterior não pôde ser lido (outro PC/usuário?)', store.loadError());
   wipePending();
+  // backup a restaurar: com o cofre, o auxiliar que sela as pastas ao fechar ainda pode estar
+  // mexendo nelas (o app reinicia logo depois de fechar); espera ele terminar antes de trocá-las
+  if (fs.existsSync(path.join(RESTORE_DIR, 'PRONTO'))) await waitSealHelper();
   applyRestore();
   startAdblock();
   installDictionary();
@@ -3156,5 +3206,6 @@ app.whenReady().then(() => {
   powerMonitor.on('unlock-screen', lockIfAway);
   powerMonitor.on('lock-screen', () => { if (autoLockMs() && hasPin() && !locked) lockApp(); });
   activateTab('home');
+  idleChanged(); // abriu escondido na bandeja (iniciar com o Windows) ou bloqueado: também economiza
 });
 

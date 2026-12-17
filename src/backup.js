@@ -84,7 +84,11 @@ async function createBackup(file, password, manifest, partitionsDir, onProgress 
           let left = size;
           while (left > 0) {
             const { bytesRead } = await src.read(buf, 0, Math.min(CHUNK, left), null);
-            if (!bytesRead) { await put(Buffer.alloc(left)); break; }
+            if (!bytesRead) { // arquivo encolheu durante a leitura: completa com zeros, em partes
+              buf.fill(0);
+              while (left > 0) { const n = Math.min(CHUNK, left); await put(buf.subarray(0, n)); left -= n; }
+              break;
+            }
             await put(buf.subarray(0, bytesRead));
             left -= bytesRead;
             bytes += bytesRead;
@@ -162,7 +166,11 @@ async function openBackup(file, password, destDir) {
         if (!rel) throw new Error('backup corrompido');
         const size = t === 1 ? Number(buf.readBigUInt64LE(5 + pl)) : 0;
         buf = buf.subarray(need);
-        if (t === 2) { await fsp.mkdir(path.join(destDir, rel), { recursive: true }); continue; }
+        if (t === 2) { // pastas também só dentro de "p/" (nada de criar "PRONTO" ou "manifest.json")
+          if (!rel.startsWith('p' + path.sep)) throw new Error('backup corrompido');
+          await fsp.mkdir(path.join(destDir, rel), { recursive: true });
+          continue;
+        }
         if (rel === 'manifest.json') {
           if (size > 50 * 1024 * 1024) throw new Error('backup corrompido');
           isManifest = true; left = size;
@@ -199,7 +207,8 @@ async function openBackup(file, password, destDir) {
   }
   await fh.close();
   await fsp.writeFile(path.join(destDir, 'manifest.json'), JSON.stringify(manifest));
-  await fsp.writeFile(path.join(destDir, 'PRONTO'), '1');
+  // o marcador "PRONTO" (aplicar na próxima abertura) só é gravado por quem chamou, depois que a
+  // pessoa confirma a restauração
   return manifest;
 }
 
