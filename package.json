@@ -54,5 +54,8 @@
   "devDependencies": {
     "electron": "45.7.0",
     "electron-builder": "^26.0.0"
+  },
+  "dependencies": {
+    "@ghostery/adblocker-electron": "^2.20.3"
   }
 }

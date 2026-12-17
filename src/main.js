@@ -414,6 +414,8 @@ function stripClientHints(headers, ua) {
 function setupSession(ses, serviceId) {
   if (ses.__ms) return;
   ses.__ms = true;
+  adSessions.set(serviceId, ses);
+  applyAdblock(serviceId);
   const svc = getService(serviceId);
   if (svc && svc.ua === 'firefox') {
     // sessão inteira se passa por Firefox (Gmail / Google)
@@ -1876,6 +1878,7 @@ function tabMenu(id) {
     { type: 'separator' },
     { label: 'Recarregar', click: () => wc.reload() },
     { label: 'Recriar aba (corrige página travada/em branco)', click: () => recreateTab(t) },
+    ...(store.get('adblock') === true ? [{ label: 'Bloquear anúncios nesta rede', type: 'checkbox', checked: adblockWanted(t.serviceId), click: (mi) => requirePin(() => setAdblockForService(t.serviceId, mi.checked), 'Bloqueador de anúncios') }] : []),
     { label: 'Duplicar aba', click: () => createServiceTab(t.serviceId, wc.getURL(), { afterId: t.id }) },
     { label: 'Voltar ao início da rede', click: () => wc.loadURL(svc.url) },
     { type: 'separator' },
@@ -1908,6 +1911,7 @@ function homeMenu(serviceId) {
     { label: 'Abrir em mini janela flutuante', click: () => openWindow(svc.url, serviceId, { mini: true }) },
     { type: 'separator' },
     { label: 'Continuar reproduzindo em segundo plano', type: 'checkbox', checked: bgAllowed(serviceId), click: (mi) => setBgPlay(serviceId, mi.checked) },
+    ...(store.get('adblock') === true ? [{ label: 'Bloquear anúncios nesta rede', type: 'checkbox', checked: adblockWanted(serviceId), click: (mi) => requirePin(() => setAdblockForService(serviceId, mi.checked), 'Bloqueador de anúncios') }] : []),
     {
       label: inDock ? 'Remover do dock' : 'Fixar no dock', click: () => {
         const d = (store.get('dock') || []).filter((x) => x !== serviceId);
@@ -2639,6 +2643,7 @@ function publicConfig() {
   delete c.pinN;
   delete c.vault;
   c.vaultOn = vaultOn();
+  c.adblockStatus = adblockStarted ? adblock.status() : null;
   c.configEncrypted = store.encrypted();
   c.hasPin = hasPin();
   c.resolvedDownloadDir = downloadDir();
@@ -2674,9 +2679,10 @@ async function setConfig(key, value, fromUi) {
   }
   const allowed = ['confirmClose', 'restoreTabs', 'startWithWindows', 'startMinimized', 'notifications', 'flashTaskbar',
     'askDownload', 'hidden', 'dock', 'theme', 'iconSize', 'hwAccel', 'autoUpdateCheck', 'disablePasskeys', 'bgPlay',
-    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'spellLang', 'bgFreeze', 'audioSaver', 'linksInApp'];
+    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'spellLang', 'bgFreeze', 'audioSaver', 'linksInApp', 'adblock'];
   if (!allowed.includes(key)) return;
   if (key === 'spellLang' && !['pt', 'pt-en', 'off'].includes(value)) return;
+  if (key === 'adblock' && typeof value !== 'boolean') return;
   if (key === 'linksInApp') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return;
     // guarda só "desligado" para redes que existem
@@ -2688,6 +2694,7 @@ async function setConfig(key, value, fromUi) {
   store.set(key, value);
   if (key === 'spellLang') applySpellAll();
   if (key === 'bgFreeze' || key === 'alive') applyIdle();
+  if (key === 'adblock') { applyAdblockAll(); for (const t of tabs.filter((x) => x.view)) { try { t.view.webContents.reload(); } catch {} } }
   if (key === 'startWithWindows') applyStartup();
   if (key === 'theme') applyTheme();
   if (key === 'hwAccel' || key === 'micDriverProcessing') {
@@ -2787,6 +2794,15 @@ function registerIpcInner() {
     return setPin(current, next);
   });
   ipcMain.handle('ui:pin-confirm', (_e, pin) => confirmPin(pin));
+  // pergunta da primeira abertura (só vale enquanto ainda não foi respondida; depois, só nas Configurações)
+  ipcMain.on('ui:adblock-choice', (_e, on) => {
+    if (store.get('adblock') !== null && store.get('adblock') !== undefined) return;
+    store.set('adblock', !!on);
+    applyAdblockAll();
+    if (on) startAdblock();
+    sendConfig();
+  });
+  ipcMain.handle('ui:adblock-update', async () => { startAdblock(); try { return { ok: true, ...(await adblock.update(true)) }; } catch (e) { return { ok: false, error: String(e && e.message || e) }; } });
   ipcMain.handle('ui:backup-export', (_e, password) => exportBackup(password));
   ipcMain.handle('ui:backup-import', (_e, password) => importBackup(password));
   ipcMain.on('ui:pin-cancel', () => { pinAskActions = []; });
@@ -2878,6 +2894,33 @@ async function startSessions() {
     }
   }
 
+}
+
+// ---------------------------------------------------------------------------
+// Bloqueador de anúncios (listas do uBlock, sem "Aborrecimentos", exceções de afiliados)
+// ---------------------------------------------------------------------------
+const adblock = require('./adblock');
+const adSessions = new Map(); // serviceId -> sessão
+let adblockStarted = false;
+function adblockWanted(serviceId) { return store.get('adblock') === true && !(store.get('adblockOff') || {})[serviceId]; }
+function startAdblock() {
+  if (adblockStarted || store.get('adblock') !== true) return;
+  adblockStarted = true;
+  adblock.init(app.getPath('userData'), log).then((ok) => { log('bloqueador pronto:', ok); sendConfig(); }).catch((e) => log('bloqueador falhou', String(e)));
+}
+function applyAdblock(serviceId) {
+  const ses = adSessions.get(serviceId);
+  if (!ses) return;
+  if (adblockWanted(serviceId)) { startAdblock(); adblock.enable(ses); } else adblock.disable(ses);
+}
+function applyAdblockAll() { for (const id of adSessions.keys()) applyAdblock(id); }
+function setAdblockForService(serviceId, on) {
+  const off = { ...(store.get('adblockOff') || {}) };
+  if (on) delete off[serviceId]; else off[serviceId] = true;
+  store.set('adblockOff', off);
+  applyAdblock(serviceId);
+  for (const t of tabs.filter((x) => x.serviceId === serviceId && x.view)) { try { t.view.webContents.reload(); } catch {} }
+  sendConfig();
 }
 
 // ---------------------------------------------------------------------------
@@ -3042,6 +3085,7 @@ app.whenReady().then(() => {
   if (store.loadError()) log('config anterior não pôde ser lido (outro PC/usuário?)', store.loadError());
   wipePending();
   applyRestore();
+  startAdblock();
   installDictionary();
   applySpell(session.defaultSession);
   Menu.setApplicationMenu(null);

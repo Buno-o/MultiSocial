@@ -427,7 +427,7 @@ function showAddModal() {
 
 // ------------------------------------------------------------------ Configurações
 const NUM_KEYS = new Set(['suspendMinutes', 'autoLockMinutes']);
-const SETTING_KEYS = ['bgFreeze', 'audioSaver', 'mediaBar', 'spellLang', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'lockOnStart', 'lockOnHide', 'hideNotifWhenLocked', 'autoLockMinutes', 'disablePasskeys', 'autoUpdateCheck', 'confirmClose', 'startWithWindows', 'startMinimized', 'restoreTabs', 'notifications', 'flashTaskbar', 'askDownload', 'theme', 'iconSize', 'hwAccel'];
+const SETTING_KEYS = ['adblock', 'bgFreeze', 'audioSaver', 'mediaBar', 'spellLang', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'lockOnStart', 'lockOnHide', 'hideNotifWhenLocked', 'autoLockMinutes', 'disablePasskeys', 'autoUpdateCheck', 'confirmClose', 'startWithWindows', 'startMinimized', 'restoreTabs', 'notifications', 'flashTaskbar', 'askDownload', 'theme', 'iconSize', 'hwAccel'];
 function renderSettings() {
   for (const k of SETTING_KEYS) {
     const input = document.getElementById('set-' + k);
@@ -448,6 +448,13 @@ function renderSettings() {
     inp.disabled = !config.hasPin;
     const row = inp.closest('.row');
     if (row) { row.classList.toggle('disabled', !config.hasPin); row.title = config.hasPin ? '' : 'Defina um PIN primeiro'; }
+  }
+  {
+    const st = config.adblockStatus;
+    $('#adblock-status').textContent = config.adblock !== true ? 'Bloqueador desligado.'
+      : !st || !st.ready ? 'Baixando as listas… (precisa de internet na primeira vez)'
+        : `${st.lists} de ${st.total} listas carregadas · atualizadas ${new Date(st.at).toLocaleString('pt-BR')}. Atualizam sozinhas uma vez por dia.`;
+    $('#adblock-update').disabled = config.adblock !== true;
   }
   $('#vault-btn').textContent = config.vaultOn ? 'Desativar' : 'Ativar';
   $('#vault-btn').classList.toggle('primary', !config.vaultOn);
@@ -619,6 +626,7 @@ function showCreatePin() {
     if (!r.ok) { err.textContent = r.error; return; }
     back.remove();
     createOpen = false;
+    setTimeout(askAdblock, 400);
   });
 }
 ms.on('pin:create', showCreatePin);
@@ -653,6 +661,36 @@ function showPinAsk(reason) {
   });
 }
 ms.on('pin:ask', showPinAsk);
+
+// Pergunta da primeira abertura: ativar o bloqueador de anúncios?
+let adAskOpen = false;
+function askAdblock() {
+  if (adAskOpen || !config.hasPin || (config.adblock !== null && config.adblock !== undefined)) return;
+  if (document.querySelector('.pin-create')) return;
+  adAskOpen = true;
+  const back = el('div', 'modal-back');
+  back.innerHTML = `
+    <div class="modal">
+      <h3>Ativar o bloqueador de anúncios?</h3>
+      <p class="modal-text">Bloqueia anúncios, rastreadores e sites de golpe em todas as redes, com as mesmas listas do uBlock Origin (configuradas para não quebrar funções dos sites). Links de afiliados continuam funcionando.</p>
+      <p class="modal-text">Dá para mudar depois em Configurações, ou desligar só numa rede pelo botão direito.</p>
+      <div class="actions"><button class="btn" data-no>Não, obrigado</button><button class="btn primary" data-yes>Ativar bloqueador</button></div>
+    </div>`;
+  document.body.appendChild(back);
+  const done = (on) => { ms.send('ui:adblock-choice', on); back.remove(); adAskOpen = false; };
+  back.querySelector('[data-yes]').onclick = () => done(true);
+  back.querySelector('[data-no]').onclick = () => done(false);
+  setTimeout(() => back.querySelector('[data-yes]').focus(), 50);
+}
+$('#adblock-update').onclick = async () => {
+  const b = $('#adblock-update');
+  b.disabled = true;
+  $('#adblock-status').textContent = 'Atualizando as listas…';
+  const r = await ms.invoke('ui:adblock-update').catch(() => null);
+  b.disabled = false;
+  if (!r || !r.ok) $('#adblock-status').textContent = 'Não foi possível atualizar agora (sem internet?). As listas anteriores continuam valendo.';
+  else $('#adblock-status').textContent = `${r.lists} de ${r.total} listas carregadas · atualizadas ${new Date(r.at).toLocaleString('pt-BR')}.`;
+};
 
 // ------------------------------------------------------------------ Backup
 function backupModal(mode) {
@@ -719,6 +757,7 @@ $('#pin-set').onclick = showPinModal;
 ms.on('pin:setup', showCreatePin);
 
 function setLocked(on) {
+  if (!on) setTimeout(askAdblock, 600);
   $('#lockscreen').classList.toggle('hidden', !on);
   document.body.classList.toggle('locked', !!on);
   // nada atrás da tela de bloqueio recebe foco/teclado (só o campo do PIN e o atalho do navegador)
@@ -817,6 +856,7 @@ ms.on('downloads', (d) => {
   setClockRunning(tabState.active === 'home');
   if (init.locked) setLocked(true);
   if (!config.hasPin) showCreatePin(); // primeira abertura: PIN obrigatório
+  else if (!init.locked) setTimeout(askAdblock, 600);
 })();
 
 // uso do app (bloqueio automático por inatividade)
