@@ -9,12 +9,12 @@ app.whenReady().then(async () => {
   await ui(`ms.send('ui:open-settings')`); await sleep(600);
   console.log('R abrir Configurações -> pediu PIN?', await ui(`!!document.querySelector('[data-forgot]')`), '| aba ativa:', m.activeType());
   fs.writeFileSync('/tmp/cpu/pin-ask.png', (await w.webContents.capturePage()).toPNG());
-  console.log('R set-config sem PIN (tema) aplicou?', (await ui(`ms.invoke('ui:set-config','theme','light').then(()=>1)`), m.store.get('theme')));
+  console.log('R set-config sem PIN (tamanho dos ícones) aplicou?', (await ui(`ms.invoke('ui:set-config','iconSize','large').then(()=>1)`), m.store.get('iconSize')));
   console.log('R set-config livre (dock):', (await ui(`ms.invoke('ui:set-config','dock',['whatsapp']).then(()=>1)`), JSON.stringify(m.store.get('dock'))));
   console.log('R PIN errado:', JSON.stringify(await ui(`ms.invoke('ui:pin-confirm','0000')`)));
   console.log('R PIN certo:', JSON.stringify(await ui(`ms.invoke('ui:pin-confirm','1234')`))); await sleep(500);
-  console.log('R depois do PIN: aba ativa', m.activeType(), '| tema mudou (ação pendente era abrir configs):', m.store.get('theme'));
-  await ui(`ms.invoke('ui:set-config','theme','light')`); console.log('R set-config com configs liberadas:', m.store.get('theme'));
+  console.log('R depois do PIN: aba ativa', m.activeType(), '| tamanho mudou (ação pendente era abrir configs):', m.store.get('iconSize'));
+  await ui(`ms.invoke('ui:set-config','iconSize','large')`); console.log('R set-config com configs liberadas:', m.store.get('iconSize'));
   m.lockApp(); await sleep(200); await m.unlockApp('1234'); console.log('R após bloquear/desbloquear na aba de configs, continua liberado?', m.settingsOpen());
   m.closeSettings(); console.log('R fechou a aba de configs -> liberado?', m.settingsOpen());
   app.exit(0);

@@ -546,6 +546,8 @@ $('#custom-form').addEventListener('submit', async (e) => {
 function applyConfig() {
   document.body.classList.toggle('theme-light', config.theme === 'light');
   document.body.classList.toggle('theme-dark', config.theme !== 'light');
+  $('#theme-btn').setAttribute('aria-checked', String(config.theme !== 'light'));
+  $('#theme-btn').title = config.theme === 'light' ? 'Mudar para o modo escuro' : 'Mudar para o modo claro';
   renderHome();
   renderSettings();
 }
@@ -816,7 +818,7 @@ function setLocked(on) {
   $('#lockscreen').classList.toggle('hidden', !on);
   document.body.classList.toggle('locked', !!on);
   // nada atrás da tela de bloqueio recebe foco/teclado (só o campo do PIN e o atalho do navegador)
-  for (const sel of ['#home', '#settings', '#web-bg', '#findbar', '#tabs', '#home-tab', '#new-tab', '#lock-btn', '#mobile-btn', '#nav', '#dl-btn', '#settings-btn']) {
+  for (const sel of ['#home', '#settings', '#web-bg', '#findbar', '#tabs', '#home-tab', '#new-tab', '#lock-btn', '#mobile-btn', '#nav', '#dl-btn', '#theme-btn', '#settings-btn']) {
     const n = document.querySelector(sel);
     if (n) n.inert = !!on;
   }
@@ -863,6 +865,7 @@ $('#lockscreen').addEventListener('mousedown', () => setTimeout(() => $('#unlock
 // ------------------------------------------------------------------ Barra superior
 $('#browser-btn').addEventListener('click', () => ms.send('ui:open-browser'));
 $('#mobile-btn').addEventListener('click', () => ms.send('ui:toggle-mobile'));
+$('#theme-btn').addEventListener('click', () => ms.invoke('ui:set-config', 'theme', config.theme === 'light' ? 'dark' : 'light'));
 $('#lock-btn').addEventListener('click', () => ms.send('ui:lock'));
 $('#home-tab').addEventListener('click', () => ms.send('ui:activate', 'home'));
 $('#new-tab').addEventListener('click', () => { ms.send('ui:activate', 'home'); setTimeout(() => $('#search').focus(), 30); });

@@ -116,6 +116,12 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 #dl-btn.indeterminate .ring { animation: spin 1s linear infinite; }
 #dl-btn.indeterminate .ring circle { stroke-dashoffset: 60; }
 
+/* chave claro/escuro: contorno com a bolinha cheia à esquerda (claro) ou cheia com a bolinha vazada à direita (escuro) */
+#theme-btn { width: 40px; }
+#theme-btn .pill { position: relative; width: 28px; height: 14px; border-radius: 7px; border: 1.5px solid currentColor; transition: background .2s; }
+#theme-btn .pill::after { content: ""; position: absolute; top: 1.5px; left: 1.5px; width: 8px; height: 8px; border-radius: 50%; background: currentColor; transition: left .2s, background .2s; }
+#theme-btn[aria-checked=true] .pill { background: currentColor; }
+#theme-btn[aria-checked=true] .pill::after { left: 15.5px; background: var(--bar); }
 #mobile-btn.on, #lock-btn.on { color: var(--accent2); }
 .tab.suspended .label { opacity: .55; font-style: italic; }
 .tab.suspended .fav { filter: grayscale(1); opacity: .6; }

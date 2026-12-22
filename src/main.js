@@ -2773,7 +2773,7 @@ function applyTheme() {
   win.setBackgroundColor(th.bg);
 }
 
-const FREE_KEYS = new Set(['dock', 'order']); // arrastar ícones no início não pede PIN
+const FREE_KEYS = new Set(['dock', 'order', 'theme']); // arrastar ícones no início e a chave claro/escuro não pedem PIN
 async function setConfig(key, value, fromUi) {
   if (fromUi && !FREE_KEYS.has(key)) {
     if (!settingsOpen()) { requirePin(() => setConfig(key, value), 'Configurações'); return; }
@@ -2783,6 +2783,7 @@ async function setConfig(key, value, fromUi) {
     'askDownload', 'hidden', 'dock', 'theme', 'iconSize', 'hwAccel', 'autoUpdateCheck', 'disablePasskeys', 'bgPlay',
     'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'notifNoText', 'spellLang', 'bgFreeze', 'audioSaver', 'linksInApp', 'adblock', 'wipeAfterFails', 'disguiseOn', 'disguiseKey'];
   if (!allowed.includes(key)) return;
+  if (key === 'theme' && !Object.keys(THEMES).includes(value)) return;
   if (key === 'spellLang' && !['pt', 'pt-en', 'off'].includes(value)) return;
   if ((key === 'adblock' || key === 'notifNoText') && typeof value !== 'boolean') return;
   if ((key === 'wipeAfterFails' || key === 'disguiseOn') && typeof value !== 'boolean') return;
