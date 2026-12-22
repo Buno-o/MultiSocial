@@ -1,3 +1,7 @@
+## Novidades da v1.12.1 — ícone novo
+
+- Ícone novo: escudo neon com balão de conversa (privacidade + mensagens). Se o Windows ainda mostrar o ícone antigo na barra de tarefas, desafixe e fixe o app de novo.
+
 ## Novidades da v1.12.0 — novos sites, modo disfarce e proteção do PIN
 
 - **Novos sites**: Outlook, Messenger, Google Drive, SoundCloud, YouTube Music, Deezer, Steam, Mercado Livre, Shopee, AliExpress, Amazon e KaBuM!.

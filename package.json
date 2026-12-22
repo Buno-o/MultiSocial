@@ -1,7 +1,7 @@
 {
   "name": "multisocial",
   "productName": "MultiSocial",
-  "version": "1.12.0",
+  "version": "1.12.1",
   "description": "Todas as suas redes sociais em um só app, com abas, PiP e mais.",
   "main": "src/boot.js",
   "author": "Buno",
