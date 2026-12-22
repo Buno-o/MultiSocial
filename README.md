@@ -5,21 +5,22 @@ Todas as suas redes sociais em um só app para Windows, com abas no estilo naveg
 ## Recursos
 
 - **Início estilo smartphone**: relógio, busca, grade de ícones e dock com favoritos (botão direito > "Fixar no dock").
-- **19 redes + 8 IAs prontas** (ChatGPT, Claude, Gemini, Copilot, Perplexity, DeepSeek, Grok, Le Chat). Redes: WhatsApp, Instagram, Facebook, X (Twitter), Snapchat, Reddit, Gmail, Telegram, TikTok, YouTube, Discord, Threads, LinkedIn, Pinterest, Twitch, Bluesky, Tumblr, Kwai e Kick, além de **sites personalizados** (botão "Adicionar"), que ganham a logo do próprio site.
+- **31 redes e sites + 8 IAs prontas** (ChatGPT, Claude, Gemini, Copilot, Perplexity, DeepSeek, Grok, Le Chat). Redes: WhatsApp, Instagram, Facebook, X (Twitter), Snapchat, Reddit, Gmail, Telegram, TikTok, YouTube, Discord, Threads, LinkedIn, Pinterest, Twitch, Bluesky, Tumblr, Kwai, Kick, YouTube Music, Deezer, SoundCloud, Outlook, Messenger, Google Drive, Steam, Mercado Livre, Shopee, AliExpress, Amazon e KaBuM!, além de **sites personalizados** (botão "Adicionar"), que ganham a logo do próprio site.
 - **Login separado por rede**, salvo no PC: você entra uma vez e continua logado.
-- **Abas**: arrastar para reordenar, botão do meio fecha, botão direito tem mais opções, contador de mensagens não lidas em cada aba, no ícone do início, na bandeja e na barra de tarefas.
+- **Abas**: arrastar para reordenar, botão do meio fecha, botão direito tem mais opções, contador de mensagens não lidas em cada aba, no ícone do início e na barra de tarefas.
 - **Botão direito nas páginas**:
   - Links: abrir em nova aba, em nova janela, em mini janela flutuante ou no navegador padrão.
   - Imagens: salvar, salvar como, copiar imagem ou endereço. Funciona até no Instagram, onde a imagem fica coberta por outras camadas.
   - Vídeos: Picture-in-Picture, play/pause, loop, controles, mudo, velocidade, salvar vídeo (link direto) ou **gravar o vídeo em tempo real** quando o site só transmite por streaming (Instagram, X…).
   - Página: abrir a aba em nova janela, mini janela sempre no topo, silenciar, captura de tela, zoom e inspecionar.
-- **Bandeja**: na primeira vez em que você fecha a janela, o app pergunta se deve minimizar para a bandeja. Depois dá para mudar em Configurações > "Ao fechar a janela".
 - **Notificações** das redes. Clicar numa notificação abre a aba certa.
 - **Reprodução em segundo plano por rede**: YouTube, Twitch e Kick continuam tocando ao trocar de aba/minimizar; as outras pausam (configurável por rede).
-- **Segurança**: cookies criptografados (DPAPI do Windows), câmera/microfone/tela só com permissão, chaves de acesso (passkeys) bloqueadas por padrão.
+- **Segurança**: cookies, configurações e log criptografados (DPAPI do Windows), cofre opcional que criptografa os dados das redes com o PIN, câmera/microfone/tela só com permissão, chaves de acesso (passkeys) bloqueadas por padrão.
+- **PIN obrigatório** para as Configurações, bloqueio do app, **modo disfarce** e opção de apagar tudo após 15 PINs errados.
+- **Bloqueador de anúncios** com as listas do uBlock Origin (com exceção para links de afiliados) e **backup** protegido por senha.
 - **Atualizações**: verifica as Releases do GitHub ao abrir e a cada 6 horas, baixa a nova versão e reinicia já atualizado (portable ou instalador).
 - **Links no navegador padrão**, botões flutuantes de voltar/avançar, ícone para abrir nova guia no navegador e **modo celular** por site.
-- **Bloqueio por PIN**, ícones do início reorganizáveis com arrastar e soltar, e **suspensão de abas** inativas para economizar RAM.
+- Ícones do início reorganizáveis com arrastar e soltar, e **suspensão de abas** inativas para economizar RAM (nunca no meio de chamada, envio ou texto não enviado).
 - Downloads com progresso, buscar na página, zoom salvo por rede, tema claro e escuro, iniciar com o Windows.
 
 ## Atalhos

@@ -17,6 +17,9 @@ const NAME_RE = /^ms-[a-z0-9-]+$/i;
 // cache que o navegador refaz sozinho: não vale guardar (só deixa o cofre maior e mais lento)
 const SKIP = new Set(['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'GPUPersistentCache', 'Shared Dictionary']);
 const CHUNK = 4 * 1024 * 1024;
+const TRASH = '.apagando'; // pasta já selada, esperando ser apagada
+// falhas passageiras do sistema (disco cheio, arquivo em uso): o cofre está bom, é só tentar de novo
+const TRANSIENT = new Set(['ENOSPC', 'EDQUOT', 'EBUSY', 'EPERM', 'EACCES', 'EMFILE', 'ENFILE', 'EIO', 'EROFS', 'ENOMEM', 'ENOTEMPTY']);
 
 function checkValue(key) {
   return crypto.createHash('sha256').update(key).update('multisocial-vault-check').digest('hex');
@@ -85,7 +88,9 @@ function sealDirSync(src, out, key) {
 }
 
 // Sela todas as pastas de dados das redes. Só apaga a pasta aberta depois que o .msv foi
-// gravado por inteiro (se o PC desligar no meio, nada se perde).
+// gravado por inteiro. Antes de apagar, a pasta muda de nome de uma vez só: se a exclusão parar no
+// meio (arquivo em uso, PC desligado), uma pasta pela metade nunca é confundida com os dados
+// atuais, que já estão no .msv.
 function sealAllSync(partitionsDir, vaultDir, key, log = () => {}) {
   fs.mkdirSync(vaultDir, { recursive: true });
   let names = [];
@@ -95,11 +100,26 @@ function sealAllSync(partitionsDir, vaultDir, key, log = () => {}) {
     const src = path.join(partitionsDir, name);
     try { if (!fs.statSync(src).isDirectory()) continue; } catch { continue; }
     sealDirSync(src, path.join(vaultDir, name + '.msv'), key);
-    fs.rmSync(src, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    const trash = src + TRASH;
+    fs.rmSync(trash, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    fs.renameSync(src, trash);
     done++;
     log('selado', name);
   }
+  cleanTrashSync(partitionsDir, vaultDir); // se algo ainda estiver em uso, dá erro e quem chamou tenta de novo
   return done;
+}
+// Apaga as pastas já seladas. Se o .msv correspondente não existir (não deveria), devolve a pasta.
+function cleanTrashSync(partitionsDir, vaultDir) {
+  let names = [];
+  try { names = fs.readdirSync(partitionsDir).filter((n) => n.endsWith(TRASH)); } catch { return; }
+  for (const n of names) {
+    const base = n.slice(0, -TRASH.length);
+    const dir = path.join(partitionsDir, base);
+    if (!NAME_RE.test(base)) continue;
+    if (!fs.existsSync(dir) && !fs.existsSync(path.join(vaultDir, base + '.msv'))) { fs.renameSync(path.join(partitionsDir, n), dir); continue; }
+    fs.rmSync(path.join(partitionsDir, n), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
 }
 
 // ---------------------------------------------------------------- abrir (assíncrono, app principal)
@@ -148,6 +168,7 @@ async function unsealFile(file, dest, key) {
   const tmp = dest + '.abrindo';
   await fsp.rm(tmp, { recursive: true, force: true });
   await fsp.mkdir(tmp, { recursive: true });
+  let up = null;
   try {
     const head = Buffer.alloc(16);
     await fh.read(head, 0, 16, 0);
@@ -156,7 +177,7 @@ async function unsealFile(file, dest, key) {
     await fh.read(tag, 0, 16, st.size - 16);
     const d = crypto.createDecipheriv('aes-256-gcm', key, head.subarray(4, 16));
     d.setAuthTag(tag);
-    const up = new Unpacker(tmp);
+    up = new Unpacker(tmp);
     const buf = Buffer.alloc(CHUNK);
     let pos = 16;
     const end = st.size - 16;
@@ -170,6 +191,7 @@ async function unsealFile(file, dest, key) {
     if (!up.done || up.fh) throw new Error('cofre incompleto');
   } catch (e) {
     await fh.close().catch(() => {});
+    if (up && up.fh) await up.fh.close().catch(() => {}); // aberto, o Windows não deixaria apagar a pasta
     await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
     throw e;
   }
@@ -178,9 +200,11 @@ async function unsealFile(file, dest, key) {
 }
 
 // Abre todos os .msv para a pasta Partitions. Se a pasta aberta já existir (o app fechou sem
-// selar), ela é a mais nova: o .msv antigo é descartado.
+// selar), ela é a mais nova: o .msv antigo é descartado. Falha passageira do sistema (disco cheio,
+// arquivo em uso) devolve "busy": o .msv fica guardado e dá para tentar de novo.
 async function openAll(partitionsDir, vaultDir, key, log = () => {}) {
   await fsp.mkdir(partitionsDir, { recursive: true });
+  try { cleanTrashSync(partitionsDir, vaultDir); } catch (e) { log('sobra do cofre em uso', String(e && e.message || e)); }
   let files = [];
   try { files = await fsp.readdir(vaultDir); } catch { return { opened: 0, failed: [] }; }
   for (const f of files) if (f.endsWith('.tmp')) await fsp.rm(path.join(vaultDir, f), { force: true }).catch(() => {});
@@ -196,15 +220,22 @@ async function openAll(partitionsDir, vaultDir, key, log = () => {}) {
     const file = path.join(vaultDir, f);
     const dest = path.join(partitionsDir, name);
     if (fs.existsSync(dest)) { await fsp.rm(file, { force: true }); continue; }
-    try {
-      await unsealFile(file, dest, key);
-      await fsp.rm(file, { force: true });
-      opened++;
-      log('aberto do cofre', name);
-    } catch (e) {
-      failed.push(name);
-      log('não consegui abrir do cofre', name, String(e && e.message || e));
-      await fsp.rename(file, file + '.ilegivel').catch(() => {});
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await unsealFile(file, dest, key);
+        await fsp.rm(file, { force: true }).catch(() => {}); // sobrou? na próxima vez a pasta aberta vale
+        opened++;
+        log('aberto do cofre', name);
+        break;
+      } catch (e) {
+        const transient = TRANSIENT.has(e && e.code);
+        log('não consegui abrir do cofre', name, String(e && e.message || e));
+        if (transient && attempt < 3) { await new Promise((r) => setTimeout(r, 400 * attempt)); continue; }
+        if (transient) return { opened, failed, busy: e.code };
+        failed.push(name);
+        await fsp.rename(file, file + '.ilegivel').catch(() => {});
+        break;
+      }
     }
   }
   return { opened, failed };

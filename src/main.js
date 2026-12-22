@@ -1,7 +1,7 @@
 // MultiSocial — processo principal
 const {
   app, BrowserWindow, WebContentsView, ipcMain, Menu, dialog, shell,
-  session, nativeImage, Notification, clipboard, net, powerMonitor, safeStorage
+  session, nativeImage, Notification, clipboard, net, powerMonitor, safeStorage, screen
 } = require('electron');
 const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
@@ -29,6 +29,7 @@ app.setAppUserModelId('com.buno.multisocial');
 if (app.isPackaged && ['remote-debugging-port', 'remote-debugging-pipe', 'remote-debugging-address', 'inspect', 'inspect-brk', 'remote-allow-origins'].some((sw) => app.commandLine.hasSwitch(sw))) {
   console.error('MultiSocial: opções de depuração não são permitidas.');
   app.exit(1);
+  process.exit(1);
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -128,6 +129,7 @@ app.on('child-process-gone', (_e, d) => {
   }
 });
 process.on('uncaughtException', (e) => log('erro não tratado', String(e && e.stack || e)));
+process.on('unhandledRejection', (e) => log('erro não tratado (promessa)', String(e && e.stack || e)));
 
 // ---------------------------------------------------------------------------
 // Utilidades
@@ -191,9 +193,8 @@ function unwrapLink(url) {
   } catch {}
   return url;
 }
-// Domínios "largos" usados por vários serviços: só contam pelo endereço exato (ex.: mail.google.com, gemini.google.com)
-// domínios usados por mais de um serviço: só o endereço exato conta (ex.: tv.apple.com x apple.com)
-const SHARED_BASES = new Set(['google.com', 'microsoft.com', 'live.com', 'bing.com', 'globo.com', 'apple.com', 'amazon.com']);
+// Domínios "largos", usados por mais de um serviço: só contam pelo endereço exato (ex.: mail.google.com, gemini.google.com)
+const SHARED_BASES = new Set(['google.com', 'microsoft.com', 'cloud.microsoft', 'office.com', 'live.com', 'bing.com', 'globo.com', 'apple.com', 'amazon.com']);
 // Qual rede cadastrada no app é dona deste link? (null = site externo)
 function ownerOf(url, fromServiceId) {
   let u;
@@ -263,13 +264,13 @@ function routeLink(url, fromServiceId, afterId, background, srcWc) {
 const SAFE_APP_PROTOCOLS = new Set(['mailto:', 'tel:', 'sms:', 'zoommtg:', 'zoomus:', 'msteams:', 'spotify:', 'steam:', 'discord:', 'tg:', 'whatsapp:', 'skype:', 'slack:', 'magnet:']);
 function protocolOf(url) { try { return new URL(url).protocol.toLowerCase(); } catch { return ''; } }
 async function safeOpenExternal(url, why) {
+  if (hiddenMode()) return false; // bloqueado ou disfarçado: nenhum site abre nada na tela
   const proto = protocolOf(url);
   if (proto === 'http:' || proto === 'https:') { shell.openExternal(url).catch(() => {}); return true; }
   if (!SAFE_APP_PROTOCOLS.has(proto)) {
     log('bloqueado: tentativa de abrir protocolo externo', proto, why || '');
     return false;
   }
-  if (locked) return false;
   const r = await dialog.showMessageBox(win, {
     type: 'question', title: 'Abrir outro programa',
     message: `Este site quer abrir um programa externo (${proto.replace(':', '')}).`,
@@ -283,6 +284,7 @@ async function safeOpenExternal(url, why) {
 function openInBrowser(url) {
   const t = unwrapLink(url);
   if (!/^https?:/i.test(t)) { safeOpenExternal(t, 'openInBrowser'); return; }
+  if (hiddenMode()) return;
   shell.openExternal(t).catch(() => {});
 }
 function tabUrl(t) {
@@ -326,13 +328,14 @@ function downloadDir() {
   try { fs.mkdirSync(d, { recursive: true }); } catch {}
   return d;
 }
+const reservedPaths = new Set(); // downloads em andamento: o arquivo ainda não existe, mas o nome já tem dono
 function uniquePath(dir, name) {
   name = (name || 'arquivo').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
   let p = path.join(dir, name);
   const ext = path.extname(name);
   const base = path.basename(name, ext);
   let i = 1;
-  while (fs.existsSync(p)) p = path.join(dir, `${base} (${i++})${ext}`);
+  while (fs.existsSync(p) || reservedPaths.has(p.toLowerCase())) p = path.join(dir, `${base} (${i++})${ext}`);
   return p;
 }
 function stamp() {
@@ -342,6 +345,8 @@ function stamp() {
 }
 function notify(title, body, onClick) {
   if (!Notification.isSupported()) return;
+  // o aviso mostraria nomes de arquivos com o app disfarçado ou bloqueado em silêncio
+  if (disguised || (locked && store.get('hideNotifWhenLocked'))) return;
   const n = new Notification({ title, body, icon: path.join(ASSETS, 'icon.png'), silent: true });
   if (onClick) n.on('click', onClick);
   n.show();
@@ -382,6 +387,7 @@ async function askPermission(serviceId, perm, details) {
   const key = permKey(perm, details);
   const saved = ((store.get('perms') || {})[serviceId] || {})[key];
   if (saved === true || saved === false) return saved;
+  if (hiddenMode()) { log('pedido de permissão negado (app bloqueado/disfarçado)', serviceId, key); return false; }
   const qk = serviceId + '|' + key;
   if (permQueue.has(qk)) return permQueue.get(qk);
   const p = (async () => {
@@ -463,6 +469,7 @@ function setupSession(ses, serviceId) {
   });
   applySpell(ses);
   ses.on('will-download', onWillDownload);
+  trackUploads(ses);
 }
 
 // ---------------------------------------------------------------------------
@@ -507,10 +514,13 @@ function onWillDownload(_e, item, srcWc) {
   const ask = pendingSaveAs.has(url) || store.get('askDownload');
   pendingSaveAs.delete(url);
   const name = item.getFilename();
+  let reserved = '';
   if (ask) {
     item.setSaveDialogOptions({ title: 'Salvar como', defaultPath: path.join(downloadDir(), name) });
   } else {
-    item.setSavePath(uniquePath(downloadDir(), name));
+    reserved = uniquePath(downloadDir(), name);
+    reservedPaths.add(reserved.toLowerCase());
+    item.setSavePath(reserved);
   }
   const d = { id: ++dlCounter, name, received: 0, total: item.getTotalBytes(), state: 'progressing', path: '', item };
   downloads.unshift(d);
@@ -527,6 +537,7 @@ function onWillDownload(_e, item, srcWc) {
     d.path = item.getSavePath();
     d.name = d.path ? path.basename(d.path) : d.name;
     d.item = null;
+    if (reserved) reservedPaths.delete(reserved.toLowerCase());
     sendDownloads();
     if (state === 'completed') {
       markFromInternet(d.path, url);
@@ -546,7 +557,7 @@ function markFromInternet(file, url) {
     fs.writeFileSync(file + ':Zone.Identifier', `[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=${host}\r\n`);
   } catch (e) { log('não consegui marcar download como da internet', String(e)); }
 }
-const RISKY_EXT = /\.(exe|msi|msix|appx|bat|cmd|com|scr|pif|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|cpl|lnk|url|reg|jar|dll|iso|img|vhd|vhdx|application|appref-ms|msc|scf|chm)$/i;
+const RISKY_EXT = /\.(exe|msi|msix|appx|bat|cmd|com|scr|pif|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|cpl|lnk|url|reg|jar|dll|iso|img|vhd|vhdx|application|appref-ms|msc|scf|chm|inf|sct|wsc|xll|rdp|diagcab|appinstaller|msixbundle|appxbundle|settingcontent-ms|library-ms|search-ms)$/i;
 async function openDownloaded(p) {
   if (RISKY_EXT.test(p)) {
     const r = await dialog.showMessageBox(win, {
@@ -613,9 +624,20 @@ function saveUrlAs(wc, url) {
 // ---------------------------------------------------------------------------
 // Janela principal
 // ---------------------------------------------------------------------------
+// Posição salva da janela. Se o monitor onde ela estava não existe mais (notebook sem o monitor
+// externo), a janela abriria fora da tela, invisível: nesse caso volta para o centro.
+function visibleBounds(b) {
+  if (!b || !(b.width > 0) || !(b.height > 0)) return { width: 1280, height: 820 };
+  try {
+    const ok = screen.getAllDisplays().some(({ workArea: a }) => b.x + b.width > a.x + 80 && b.x < a.x + a.width - 80 && b.y >= a.y - 20 && b.y < a.y + a.height - 40);
+    if (ok) return b;
+    const a = screen.getPrimaryDisplay().workArea;
+    return { width: Math.min(b.width, a.width), height: Math.min(b.height, a.height) };
+  } catch { return { width: 1280, height: 820 }; }
+}
 function createMainWindow() {
   const theme = THEMES[store.get('theme')] || THEMES.dark;
-  const b = store.get('windowBounds') || { width: 1280, height: 820 };
+  const b = visibleBounds(store.get('windowBounds'));
   win = new BrowserWindow({
     ...b,
     minWidth: 760,
@@ -657,16 +679,10 @@ function createMainWindow() {
   win.on('maximize', layout);
   win.on('unmaximize', layout);
   win.on('enter-full-screen', layout);
-  win.on('leave-full-screen', () => {
-    if (fullscreenTab) {
-      const t = fullscreenTab; fullscreenTab = null;
-      try { t.view.webContents.executeJavaScript('document.fullscreenElement && document.exitFullscreen()'); } catch {}
-    }
-    send('fullscreen', false);
-    layout();
-  });
+  win.on('leave-full-screen', () => { leaveTabFullscreen(); layout(); });
   win.on('focus', () => {
     win.flashFrame(false);
+    checkLateUpdate();
     if (!locked) touchActivity();
     const at = activeTab();
     if (at && at.view && !locked) { try { at.view.webContents.invalidate(); } catch {} }
@@ -691,6 +707,19 @@ function createMainWindow() {
   win.webContents.on('will-redirect', (e) => { e.preventDefault(); });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-attach-webview', (e) => e.preventDefault());
+  // disfarçado: o título continua o da planilha mesmo se uma aba mudar por trás
+  win.on('page-title-updated', (e, title) => { if (disguised) { titleBeforeDisguise = title; e.preventDefault(); } });
+  // a interface travou (falta de memória, falha do vídeo): recarrega em vez de ficar em branco
+  let uiCrashes = [];
+  win.webContents.on('render-process-gone', (_e, d) => {
+    log('interface travou', d);
+    if (quitting || d.reason === 'clean-exit') return;
+    const now = Date.now();
+    uiCrashes = uiCrashes.filter((x) => now - x < 60000);
+    uiCrashes.push(now);
+    // travando sem parar: espera mais entre as tentativas, para não ficar em laço
+    setTimeout(() => { try { if (win.webContents.isCrashed()) win.webContents.reload(); } catch {} }, uiCrashes.length <= 3 ? 500 : 20000);
+  });
   win.webContents.on('before-input-event', (e, input) => {
     if (!locked) touchActivity();
     if (handleShortcut(input)) e.preventDefault();
@@ -701,7 +730,9 @@ function createMainWindow() {
     if (quitting) return;
     e.preventDefault();
     // X = fechar o programa (não existe mais bandeja). Pergunta antes, se a opção estiver ligada.
-    if (store.get('confirmClose') !== false) {
+    // Com download em andamento, pergunta sempre: fechar cancelaria sem avisar.
+    const dl = downloads.filter((d) => d.state === 'progressing').length;
+    if (store.get('confirmClose') !== false || dl) {
       if (closePromptOpen) return;
       closePromptOpen = true;
       showMain();
@@ -709,12 +740,12 @@ function createMainWindow() {
         type: 'question',
         title: 'MultiSocial',
         message: 'Deseja fechar o MultiSocial?',
-        detail: 'Com o app fechado você deixa de receber as notificações das suas redes.',
+        detail: (dl ? `${dl === 1 ? 'Há 1 download em andamento, que será cancelado' : `Há ${dl} downloads em andamento, que serão cancelados`}.\n\n` : '')
+          + 'Com o app fechado você deixa de receber as notificações das suas redes.',
         buttons: ['Fechar', 'Cancelar'],
-        defaultId: 0,
+        defaultId: dl ? 1 : 0,
         cancelId: 1,
-        checkboxLabel: 'Não perguntar de novo',
-        checkboxChecked: false,
+        ...(store.get('confirmClose') !== false ? { checkboxLabel: 'Não perguntar de novo', checkboxChecked: false } : {}),
         noLink: true
       }).finally(() => { closePromptOpen = false; });
       if (r.response !== 0) return;
@@ -765,8 +796,14 @@ async function syncFastCopy() {
     await fs.promises.rm(tmpDir, { recursive: true, force: true });
     await fs.promises.cp(src, tmpDir, { recursive: true, force: true });
     await fs.promises.writeFile(path.join(tmpDir, 'multisocial-version.txt'), app.getVersion());
-    await fs.promises.rm(FAST_DIR, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
-    await fs.promises.rename(tmpDir, FAST_DIR);
+    // tira a antiga do caminho de uma vez só: se ela estiver em uso, a troca falha inteira e os
+    // atalhos continuam abrindo a cópia antiga (antes, podia sobrar uma cópia pela metade)
+    const oldDir = FAST_DIR + '.antigo';
+    await fs.promises.rm(oldDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    if (fs.existsSync(FAST_DIR)) await fs.promises.rename(FAST_DIR, oldDir);
+    try { await fs.promises.rename(tmpDir, FAST_DIR); }
+    catch (e) { if (fs.existsSync(oldDir) && !fs.existsSync(FAST_DIR)) await fs.promises.rename(oldDir, FAST_DIR); throw e; }
+    await fs.promises.rm(oldDir, { recursive: true, force: true }).catch(() => {});
     log('cópia rápida do app atualizada', FAST_DIR, app.getVersion());
     applyTaskbarIdentity();
     applyStartup();
@@ -923,11 +960,12 @@ function quitApp() {
 function layout() {
   if (!win || win.isDestroyed()) return;
   const [w, h] = win.getContentSize();
-  const top = fullscreenTab ? 0 : TAB_H + (findOpen ? FIND_H : 0);
+  const full = !!fullscreenTab && fullscreenTab.id === activeId;
+  const top = full ? 0 : TAB_H + (findOpen ? FIND_H : 0);
   for (const t of tabs) {
     if (!t.view) continue;
     if (t.id === activeId && !locked && !disguised) {
-      const mob = isMobile(t.serviceId) && !fullscreenTab;
+      const mob = isMobile(t.serviceId) && !full;
       const vw = mob ? Math.min(w, 430) : w;
       const bounds = { x: Math.floor((w - vw) / 2), y: top, width: vw, height: Math.max(0, h - top) };
       if (!t.shown) {
@@ -953,9 +991,38 @@ function layout() {
   }
 }
 
+// Tela cheia pedida por uma página (vídeo): sai dela ao trocar de aba, fechar ou recriar a página
+let fullscreenByPage = false; // foi a página que pôs a janela em tela cheia (e não o F11)
+function leaveTabFullscreen() {
+  const t = fullscreenTab;
+  if (!t) return;
+  fullscreenTab = null;
+  try { if (t.view) t.view.webContents.executeJavaScript('document.fullscreenElement && document.exitFullscreen()').catch(() => {}); } catch {}
+  if (fullscreenByPage && win && !win.isDestroyed() && win.isFullScreen()) win.setFullScreen(false);
+  fullscreenByPage = false;
+}
+
 // ---------------------------------------------------------------------------
 // Abas
 // ---------------------------------------------------------------------------
+// Fecha a página de uma aba (a aba pode continuar na barra) e esquece tudo o que era só dela
+function dropView(tab, hung) {
+  const v = tab.view;
+  if (!v) return;
+  if (fullscreenTab === tab) leaveTabFullscreen();
+  tab.view = null;
+  tab.loading = false;
+  tab.audible = false;
+  tab.shown = false;
+  tab.unresponsiveSince = 0;
+  frozenTabs.delete(tab.id);
+  tab.frozenWant = undefined;
+  tab.dbgOwn = false;
+  try { win.contentView.removeChildView(v); } catch {}
+  // página travada: derruba o processo dela na hora (fechar normalmente esperaria a página responder)
+  if (hung) { try { v.webContents.forcefullyCrashRenderer(); } catch {} }
+  try { v.webContents.close(); } catch {}
+}
 function tabInfo(t) {
   const svc = t.serviceId ? getService(t.serviceId) : null;
   return {
@@ -1034,6 +1101,8 @@ function ensureView(tab) {
   win.contentView.addChildView(view);
   wireWebContents(view.webContents, { serviceId, tab });
   applyUserAgent(view.webContents, serviceId);
+  if (tab.muted) view.webContents.setAudioMuted(true); // aba silenciada continua muda ao voltar da suspensão
+  if (disguised) muteForDisguise(view.webContents);
 
   view.webContents.on('did-finish-load', () => {
     const zoom = (store.get('zoom') || {})[serviceId];
@@ -1068,14 +1137,7 @@ async function healthCheck(tab) {
 function recreateTab(tab, hung) {
   if (!tab || tab.type !== 'service') return;
   tab.url = tabUrl(tab);
-  if (tab.view) {
-    const v = tab.view;
-    tab.view = null;
-    try { win.contentView.removeChildView(v); } catch {}
-    // página travada: derruba o processo dela na hora (fechar normalmente esperaria a página responder)
-    if (hung) { try { v.webContents.forcefullyCrashRenderer(); } catch {} }
-    try { v.webContents.close(); } catch {}
-  }
+  dropView(tab, hung);
   log('aba recriada', tab.serviceId);
   ensureView(tab);
   layout();
@@ -1086,12 +1148,7 @@ function recreateTab(tab, hung) {
 function suspendTab(tab) {
   if (!tab.view || tab.id === activeId) return;
   tab.url = tabUrl(tab);
-  const v = tab.view;
-  tab.view = null;
-  tab.loading = false;
-  tab.audible = false;
-  try { win.contentView.removeChildView(v); } catch {}
-  try { v.webContents.close(); } catch {}
+  dropView(tab);
   log('aba suspensa', tab.serviceId);
   sendTabs();
 }
@@ -1101,15 +1158,72 @@ function keepAlive(serviceId) {
   const svc = getService(serviceId);
   return !!(svc && svc.alive);
 }
-function hibernateTick() {
+async function hibernateTick() {
   const min = Number(store.get('suspendMinutes')) || 0;
   if (!min) return;
   const now = Date.now();
-  for (const t of tabs) {
+  for (const t of [...tabs]) {
     if (t.type !== 'service' || !t.view || t.id === activeId) continue;
-    if (keepAlive(t.serviceId) || t.audible) continue;
-    if (now - (t.lastActive || now) > min * 60000) suspendTab(t);
+    if (keepAlive(t.serviceId) || t.audible || transferring(t)) continue;
+    if (now - (t.lastActive || now) <= min * 60000 || now < (t.keepUntil || 0)) continue;
+    const v = t.view;
+    // rascunho ou chamada em andamento: deixa a aba viva e confere de novo depois
+    if (await pageInUse(t)) { t.keepUntil = Date.now() + 5 * 60000; continue; }
+    if (t.view === v && t.id !== activeId && !t.audible && Date.now() - (t.lastActive || 0) > min * 60000) suspendTab(t);
   }
+}
+// a página está no meio de algo que se perderia? (texto digitado e não enviado, chamada de voz/vídeo)
+async function pageInUse(t) {
+  const wasFrozen = frozenTabs.has(t.id);
+  if (wasFrozen) await unfreezeTab(t); // página congelada não responde
+  const code = `[...document.querySelectorAll('video, audio')].some((m) => m.srcObject && m.srcObject.active && !m.paused) || [...document.querySelectorAll('textarea, [contenteditable=""], [contenteditable="true"]')].some((e) => {
+    if (e.tagName === 'TEXTAREA') return !e.readOnly && !e.disabled && e.value.trim() && e.value !== e.defaultValue;
+    return e.isContentEditable && e.getClientRects().length > 0 && e.textContent.replace(/[\\u200b\\ufeff]/g, '').trim();
+  })`;
+  let timer = null;
+  let busy = false;
+  try {
+    const frames = t.view.webContents.mainFrame.framesInSubtree;
+    busy = await Promise.race([
+      Promise.all(frames.map((f) => f.executeJavaScript(code).catch(() => false))).then((r) => r.some(Boolean)),
+      new Promise((r) => { timer = setTimeout(() => r(false), 2500); })
+    ]);
+  } catch {}
+  clearTimeout(timer);
+  if (wasFrozen && busy) applyIdle();
+  return busy;
+}
+
+// ---- envios em andamento (foto, vídeo, arquivo no Drive, resposta de IA sendo escrita)
+// Congelar ou suspender a página no meio de um envio interromperia tudo. Conta como "enviando" um
+// pedido de envio (POST/PUT/PATCH) que já dura mais de 2 s, ou que terminou há menos de 20 s
+// (arquivos grandes vão em vários pedaços).
+const uploads = new Map(); // id do pedido -> { wc, at }
+const lastUpload = new Map(); // id da página -> hora em que o último envio longo terminou
+function trackUploads(ses) {
+  const f = { urls: ['http://*/*', 'https://*/*'] };
+  ses.webRequest.onSendHeaders(f, (d) => {
+    if (d.webContentsId && /^(POST|PUT|PATCH)$/.test(d.method)) uploads.set(d.id, { wc: d.webContentsId, at: Date.now() });
+  });
+  const end = (d) => {
+    const u = uploads.get(d.id);
+    if (!u) return;
+    uploads.delete(d.id);
+    if (Date.now() - u.at > 2000) lastUpload.set(u.wc, Date.now());
+  };
+  ses.webRequest.onCompleted(f, end);
+  ses.webRequest.onErrorOccurred(f, end);
+}
+function transferring(t) {
+  const now = Date.now();
+  let id = 0;
+  try { id = t.view.webContents.id; } catch { return false; }
+  if (now - (lastUpload.get(id) || 0) < 20000) return true;
+  for (const [k, u] of uploads) {
+    if (now - u.at > 60 * 60000) uploads.delete(k); // conexão esquecida aberta
+    else if (u.wc === id && now - u.at > 2000 && now - u.at < 30 * 60000) return true;
+  }
+  return false;
 }
 
 // ---- modo celular
@@ -1196,7 +1310,8 @@ function openService(serviceId, opts = {}) {
 }
 
 function pauseVideos(wc) {
-  const code = `document.querySelectorAll('video').forEach((v) => { if (!v.paused && document.pictureInPictureElement !== v) v.pause(); })`;
+  // chamada de vídeo (imagem ao vivo, sem arquivo por trás) não é pausada: ela não voltaria sozinha
+  const code = `document.querySelectorAll('video').forEach((v) => { if (!v.paused && !(v.srcObject && v.srcObject.active) && document.pictureInPictureElement !== v) v.pause(); })`;
   try {
     for (const f of wc.mainFrame.framesInSubtree) f.executeJavaScript(code).catch(() => {});
   } catch {}
@@ -1236,6 +1351,7 @@ function activateTab(id) {
     if (existed && hiddenFor > 3 * 60000) healthCheck(next);
   }
   if (findOpen) closeFind();
+  if (fullscreenTab && fullscreenTab.id !== id) leaveTabFullscreen();
   activeId = id;
   layout();
   const t = activeTab();
@@ -1255,16 +1371,18 @@ function closeTab(id) {
     if (closedStack.length > 20) closedStack.shift();
   }
   tabs.splice(idx, 1);
-  if (t.view) {
-    win.contentView.removeChildView(t.view);
-    try { t.view.webContents.close(); } catch {}
-  }
-  if (fullscreenTab === t) { fullscreenTab = null; win.setFullScreen(false); }
+  dropView(t);
   if (activeId === id) {
     let next = tabs[idx] || tabs[idx - 1];
     if (next && next.type === 'settings' && !settingsOpen()) next = null; // não pede o PIN só por fechar uma aba
     activateTab(next ? next.id : 'home');
   } else sendTabs();
+}
+
+// Fecha várias abas. Vai antes para a aba que fica: senão cada fechamento abriria (e carregaria) a vizinha.
+function closeTabs(list, keepId) {
+  if (list.some((t) => t.id === activeId)) activateTab(keepId);
+  for (const t of list) closeTab(t.id);
 }
 
 function reopenClosed() {
@@ -1273,7 +1391,8 @@ function reopenClosed() {
 }
 
 function cycleTab(dir) {
-  const ids = ['home', ...tabs.map((t) => t.id)];
+  // Configurações com o PIN vencido ficam de fora (senão o Ctrl+Tab parava no pedido de PIN)
+  const ids = ['home', ...tabs.filter((t) => t.type !== 'settings' || t.id === activeId || settingsOpen()).map((t) => t.id)];
   const i = ids.indexOf(activeId);
   activateTab(ids[(i + dir + ids.length) % ids.length]);
 }
@@ -1313,7 +1432,7 @@ function detachTab(id, screenX, screenY) {
 let lastBadgeTotal = 0;
 let overlayImg = null;
 function updateBadges() {
-  const total = tabs.reduce((a, t) => a + (t.badge || 0), 0);
+  const total = disguised ? 0 : tabs.reduce((a, t) => a + (t.badge || 0), 0);
   if (win && process.platform === 'win32') {
     if (!overlayImg) overlayImg = nativeImage.createFromPath(path.join(ASSETS, 'badge.png'));
     win.setOverlayIcon(total ? overlayImg : null, total ? `${total} não lidas` : '');
@@ -1330,6 +1449,14 @@ function parseBadge(title) {
 // ---------------------------------------------------------------------------
 // Janelas extras (nova janela / mini janela flutuante)
 // ---------------------------------------------------------------------------
+// Bloqueado ou disfarçado: janela nova nasce escondida e aparece quando voltar ao normal
+function hideIfPrivate(w) {
+  if (!hiddenMode()) return;
+  (disguised ? hiddenByDisguise : hiddenByLock).add(w);
+  w.hide();
+  w.once('ready-to-show', () => { if (hiddenMode() && !w.isDestroyed()) w.hide(); });
+  if (disguised) muteForDisguise(w.webContents);
+}
 function openWindow(url, serviceId, opts = {}) {
   const ses = getSession(serviceId);
   const svc = getService(serviceId);
@@ -1346,7 +1473,7 @@ function openWindow(url, serviceId, opts = {}) {
   });
   w.removeMenu();
   w.__serviceId = serviceId;
-  if (locked) { hiddenByLock.add(w); w.hide(); w.once('ready-to-show', () => { if (locked) w.hide(); }); }
+  hideIfPrivate(w);
   if (opts.mini) w.setAlwaysOnTop(true, 'floating');
   wireWebContents(w.webContents, { serviceId, win: w });
   w.loadURL(url).catch(() => {});
@@ -1360,6 +1487,11 @@ function wireWebContents(wc, ctx) {
   const { tab } = ctx;
 
   wc.setWindowOpenHandler(({ url, disposition }) => {
+    // arquivo criado pela própria página (PDF, imagem, relatório): abre em janela, como no navegador
+    if (/^blob:https?:/i.test(url)) {
+      if (!rateAllow(wc, 'popup', 3, 10000)) return { action: 'deny' };
+      return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: ICON, width: 900, height: 760 } };
+    }
     if (!/^https?:|^about:blank/i.test(url)) {
       safeOpenExternal(url, 'window.open');
       return { action: 'deny' };
@@ -1421,7 +1553,7 @@ function wireWebContents(wc, ctx) {
   // um site não pode impedir de fechar a aba/janela ("Deseja sair desta página?")
   wc.on('will-prevent-unload', (e) => e.preventDefault());
   wc.on('will-navigate', (e, url) => {
-    if (!/^(https?:|about:|data:text\/html)/i.test(url)) {
+    if (!/^(https?:|about:|data:text\/html|blob:https?:)/i.test(url)) {
       e.preventDefault();
       safeOpenExternal(url, 'link');
     }
@@ -1429,7 +1561,7 @@ function wireWebContents(wc, ctx) {
   wc.on('did-create-window', (child) => {
     child.removeMenu();
     child.__serviceId = ctx.serviceId;
-    if (locked) { hiddenByLock.add(child); child.once('ready-to-show', () => { if (locked) child.hide(); }); child.hide(); }
+    hideIfPrivate(child);
     wireWebContents(child.webContents, { serviceId: ctx.serviceId, win: child });
   });
 
@@ -1442,6 +1574,7 @@ function wireWebContents(wc, ctx) {
 
   wc.on('did-fail-load', (_e, code, desc, url, isMain) => {
     if (!isMain || code === -3 || !/^https?:/i.test(url)) return; // -3 = carregamento cancelado
+    if (tab) tab.url = url; // é para cá que "Tentar novamente", nova janela e a restauração devem ir
     wc.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(errorPage(url, desc))).catch(() => {});
   });
 
@@ -1475,27 +1608,28 @@ function wireWebContents(wc, ctx) {
     wc.on('did-navigate-in-page', sendTabs);
     wc.on('audio-state-changed', (e) => { tab.audible = e.audible; try { wc.send('ms:audible', !!e.audible); } catch {} sendTabs(); if (!e.audible && appIdle()) idleChanged(); });
     wc.on('enter-html-full-screen', () => {
+      if (tab.id !== activeId) { try { wc.executeJavaScript('document.exitFullscreen()').catch(() => {}); } catch {} return; }
       fullscreenTab = tab;
-      if (!win.isFullScreen()) win.setFullScreen(true);
-      send('fullscreen', true);
+      fullscreenByPage = !win.isFullScreen(); // se já estava em tela cheia (F11), continua depois do vídeo
+      if (fullscreenByPage) win.setFullScreen(true);
       layout();
     });
     wc.on('leave-html-full-screen', () => {
-      fullscreenTab = null;
-      if (win.isFullScreen()) win.setFullScreen(false);
-      send('fullscreen', false);
+      if (fullscreenTab === tab) leaveTabFullscreen();
       layout();
     });
     wc.on('render-process-gone', (_e, d) => {
+      if (!tab.view || tab.view.webContents !== wc) return; // página antiga, já trocada por outra
       log('página travou', tab.serviceId, d, wc.getURL());
       if (d.reason === 'clean-exit') return;
+      if (fullscreenTab === tab) { leaveTabFullscreen(); layout(); }
       const now = Date.now();
       tab.crashes = (tab.crashes || []).filter((x) => now - x < 60000);
       tab.crashes.push(now);
       tab.lastCrash = d.reason;
       if (tab.crashes.length >= 3) {
         // evita ficar recarregando sem parar: mostra uma tela com o motivo
-        const url = /^https?:/i.test(wc.getURL()) ? wc.getURL() : (getService(tab.serviceId) || {}).url;
+        const url = tabUrl(tab) || (getService(tab.serviceId) || {}).url;
         wc.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(crashPage(url, d))).catch(() => {});
       } else {
         setTimeout(() => { try { wc.reload(); } catch {} }, 1500);
@@ -1518,12 +1652,18 @@ function wireWebContents(wc, ctx) {
   }
 }
 
+// páginas de aviso do app seguem o tema escolhido
+function pageColors() {
+  return store.get('theme') === 'light'
+    ? { bg: 'background:#f5f6fa;color:#1d2230', muted: '#687089', btn: 'background:#0b7f71;color:#fff' }
+    : { bg: 'background:#030406;color:#e8ecef', muted: '#8a929c', btn: 'background:#2ee6c5;color:#04120f' };
+}
 function errorPage(url, desc) {
   const u = String(url).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta http-equiv="refresh" content="15;url=${u}">
-<title>Sem conexão</title><style>body{margin:0;height:100vh;display:grid;place-items:center;background:#0e1016;color:#e8e8ee;font-family:"Segoe UI",sans-serif;text-align:center}
-.c{max-width:440px;padding:24px}h1{font-weight:600;font-size:22px}p{color:#8d93a8;line-height:1.5}a{display:inline-block;margin-top:10px;padding:10px 22px;border-radius:10px;background:#6c7cff;color:#fff;text-decoration:none;font-weight:600}
-small{display:block;margin-top:18px;color:#5d6378;font-size:12px}</style></head><body><div class="c">
+<title>Sem conexão</title><style>body{margin:0;height:100vh;display:grid;place-items:center;${pageColors().bg};font-family:"Segoe UI",sans-serif;text-align:center}
+.c{max-width:440px;padding:24px}h1{font-weight:600;font-size:22px}p{color:${pageColors().muted};line-height:1.5}a{display:inline-block;margin-top:10px;padding:10px 22px;border-radius:10px;${pageColors().btn};text-decoration:none;font-weight:600}
+small{display:block;margin-top:18px;color:${pageColors().muted};font-size:12px}</style></head><body><div class="c">
 <div style="font-size:46px">📡</div><h1>Não foi possível carregar a página</h1>
 <p>Verifique sua conexão com a internet. O MultiSocial tenta de novo sozinho a cada 15 segundos.</p>
 <a href="${u}">Tentar novamente</a><small>${String(desc || '').replace(/[<>&]/g, '')}</small></div></body></html>`;
@@ -1532,11 +1672,11 @@ small{display:block;margin-top:18px;color:#5d6378;font-size:12px}</style></head>
 function crashPage(url, d) {
   const u = String(url || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>A página travou</title>
-<style>body{margin:0;height:100vh;display:grid;place-items:center;background:#0e1016;color:#e8e8ee;font-family:"Segoe UI",sans-serif;text-align:center}
-.c{max-width:480px;padding:24px}h1{font-weight:600;font-size:22px}p{color:#8d93a8;line-height:1.5}a{display:inline-block;margin-top:10px;padding:10px 22px;border-radius:10px;background:#6c7cff;color:#fff;text-decoration:none;font-weight:600}
-code{display:block;margin-top:18px;color:#ff8a95;font-size:12px}</style></head><body><div class="c">
+<style>body{margin:0;height:100vh;display:grid;place-items:center;${pageColors().bg};font-family:"Segoe UI",sans-serif;text-align:center}
+.c{max-width:480px;padding:24px}h1{font-weight:600;font-size:22px}p{color:${pageColors().muted};line-height:1.5}a{display:inline-block;margin-top:10px;padding:10px 22px;border-radius:10px;${pageColors().btn};text-decoration:none;font-weight:600}
+code{display:block;margin-top:18px;color:#ff4d5e;font-size:12px}</style></head><body><div class="c">
 <div style="font-size:46px">💥</div><h1>Esta página travou várias vezes</h1>
-<p>O MultiSocial parou de recarregar automaticamente para não ficar em loop. Se continuar, desative a "Aceleração por hardware" em Configurações &gt; Avançado e envie o log (Configurações &gt; Avançado &gt; Abrir pasta de logs).</p>
+<p>O MultiSocial parou de recarregar automaticamente para não ficar em loop. Se continuar, desative a "Aceleração por hardware" em Configurações &gt; Avançado e envie o log (Configurações &gt; Avançado &gt; Salvar log).</p>
 <a href="${u}">Tentar novamente</a><code>motivo: ${String(d.reason).replace(/[<>&]/g, '')} · código: ${Number(d.exitCode) || 0}</code></div></body></html>`;
 }
 
@@ -1569,7 +1709,8 @@ function handleShortcut(input, ctx = null) {
   const key = (input.key || '').toLowerCase();
   const code = input.code || '';
   const isMainCtx = !ctx || !!ctx.tab;
-  const wc = ctx ? (ctx.tab ? ctx.tab.view.webContents : (ctx.win ? ctx.win.webContents : null)) : activeWc();
+  const wc = ctx ? (ctx.tab ? (ctx.tab.view && ctx.tab.view.webContents) : (ctx.win ? ctx.win.webContents : null)) : activeWc();
+  const zoomId = ctx ? (ctx.tab ? ctx.tab.serviceId : null) : ((activeTab() || {}).serviceId || null); // o zoom é salvo por rede
 
   // Atalhos que valem em qualquer janela web
   if (wc) {
@@ -1577,9 +1718,9 @@ function handleShortcut(input, ctx = null) {
     if ((ctrl && shift && key === 'r') || (ctrl && key === 'f5')) { wc.reloadIgnoringCache(); return true; }
     if (alt && key === 'arrowleft') { if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); return true; }
     if (alt && key === 'arrowright') { if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward(); return true; }
-    if (ctrl && (key === '=' || key === '+' || code === 'NumpadAdd')) { setZoom(wc, 0.1, ctx && ctx.tab ? ctx.tab.serviceId : null); return true; }
-    if (ctrl && (key === '-' || code === 'NumpadSubtract')) { setZoom(wc, -0.1, ctx && ctx.tab ? ctx.tab.serviceId : null); return true; }
-    if (ctrl && (key === '0' || code === 'Numpad0') && !/^Digit[1-9]/.test(code)) { setZoom(wc, 0, ctx && ctx.tab ? ctx.tab.serviceId : null, true); return true; }
+    if (ctrl && (key === '=' || key === '+' || code === 'NumpadAdd')) { setZoom(wc, 0.1, zoomId); return true; }
+    if (ctrl && (key === '-' || code === 'NumpadSubtract')) { setZoom(wc, -0.1, zoomId); return true; }
+    if (ctrl && (key === '0' || code === 'Numpad0') && !/^Digit[1-9]/.test(code)) { setZoom(wc, 0, zoomId, true); return true; }
     if (key === 'f12' || (ctrl && shift && key === 'i')) { wc.toggleDevTools(); return true; }
   }
   if (!isMainCtx) {
@@ -1594,14 +1735,14 @@ function handleShortcut(input, ctx = null) {
   if (ctrl && key === 'tab') { cycleTab(shift ? -1 : 1); return true; }
   if (ctrl && key === 'pagedown') { cycleTab(1); return true; }
   if (ctrl && key === 'pageup') { cycleTab(-1); return true; }
-  if (ctrl && key === 'w' || ctrl && key === 'f4') { if (activeId !== 'home') closeTab(activeId); return true; }
+  if (ctrl && key === 'w' || ctrl && key === 'f4') { if (activeId !== 'home') { const id = activeId; setImmediate(() => closeTab(id)); } return true; }
   if (ctrl && shift && key === 't') { reopenClosed(); return true; }
   if (ctrl && key === 't') { activateTab('home'); send('focus-search'); return true; }
   if (ctrl && key === ',') { openSettingsTab(); return true; }
   if (ctrl && key === 'f') { if (activeWc()) openFind(); return true; }
   if (key === 'escape' && findOpen) { closeFind(); return true; }
-  if (ctrl && shift && key === 'n') { const t = activeTab(); if (t && t.view) openWindow(t.view.webContents.getURL(), t.serviceId); return true; }
-  if (ctrl && shift && key === 'm') { const t = activeTab(); if (t && t.view) openWindow(t.view.webContents.getURL(), t.serviceId, { mini: true }); return true; }
+  if (ctrl && shift && key === 'n') { const t = activeTab(); if (t && t.view) setImmediate(() => moveTabToWindow(t)); return true; }
+  if (ctrl && shift && key === 'm') { const t = activeTab(); if (t && t.view) openWindow(tabUrl(t), t.serviceId, { mini: true }); return true; }
   if (ctrl && shift && key === 's') { const t = activeTab(); if (t && t.view) screenshot(t.view.webContents, t.serviceId); return true; }
   if (key === 'f11') { win.setFullScreen(!win.isFullScreen()); return true; }
   return false;
@@ -1757,6 +1898,12 @@ async function copyImageFromUrl(wc, url, x, y) {
 // ---------------------------------------------------------------------------
 // Menu do botão direito
 // ---------------------------------------------------------------------------
+function decodeSafe(x) { try { return decodeURIComponent(x); } catch { return x; } }
+function linkTarget(url, fromId) {
+  const real = unwrapLink(url);
+  const owner = ownerOf(real, fromId);
+  return owner && owner !== fromId ? { id: owner, url: real } : { id: fromId, url };
+}
 async function showWebContextMenu(wc, params, ctx) {
   const zoom = wc.getZoomFactor() || 1;
   let probe = {};
@@ -1780,14 +1927,20 @@ async function showWebContextMenu(wc, params, ctx) {
   // Link
   if (params.linkURL && /^(https?|mailto):/i.test(params.linkURL)) {
     const link = params.linkURL;
-    if (ctx.tab) {
-      t.push({ label: 'Abrir link em nova aba', click: () => createServiceTab(serviceId, link, { activate: true, afterId: ctx.tab.id }) });
+    if (/^mailto:/i.test(link)) {
+      const addr = decodeSafe(link.replace(/^mailto:/i, '').split('?')[0]);
+      t.push({ label: 'Escrever e-mail (programa padrão)', click: () => safeOpenExternal(link, 'menu') });
+      t.push({ label: 'Copiar endereço de e-mail', click: () => clipboard.writeText(addr) });
+    } else {
+      // link de outra rede do app (ex.: YouTube no WhatsApp) abre com o login daquela rede
+      const dest = linkTarget(link, serviceId);
+      if (ctx.tab) t.push({ label: 'Abrir link em nova aba', click: () => createServiceTab(dest.id, dest.url, { activate: true, afterId: ctx.tab.id }) });
+      t.push({ label: 'Abrir link em nova janela', click: () => openWindow(dest.url, dest.id) });
+      t.push({ label: 'Abrir link em mini janela flutuante', click: () => openWindow(dest.url, dest.id, { mini: true }) });
+      t.push({ label: 'Abrir link no navegador padrão', click: () => safeOpenExternal(link, 'menu') });
+      t.push({ label: 'Copiar endereço do link', click: () => clipboard.writeText(link) });
+      t.push({ label: 'Salvar link como…', click: () => saveUrlAs(wc, link) });
     }
-    t.push({ label: 'Abrir link em nova janela', click: () => openWindow(link, serviceId) });
-    t.push({ label: 'Abrir link em mini janela flutuante', click: () => openWindow(link, serviceId, { mini: true }) });
-    t.push({ label: 'Abrir link no navegador padrão', click: () => safeOpenExternal(link, 'menu') });
-    t.push({ label: 'Copiar endereço do link', click: () => clipboard.writeText(link) });
-    t.push({ label: 'Salvar link como…', click: () => saveUrlAs(wc, link) });
     sep();
   }
 
@@ -1859,7 +2012,7 @@ async function showWebContextMenu(wc, params, ctx) {
       label: `Pesquisar no Google: "${s.length > 28 ? s.slice(0, 28) + '…' : s}"`,
       click: () => shell.openExternal('https://www.google.com/search?q=' + encodeURIComponent(s))
     });
-    if (/^https?:\/\/\S+$/.test(s)) t.push({ label: 'Abrir endereço selecionado', click: () => ctx.tab ? createServiceTab(serviceId, s, { afterId: ctx.tab.id }) : openWindow(s, serviceId) });
+    if (/^https?:\/\/\S+$/.test(s)) t.push({ label: 'Abrir endereço selecionado', click: () => { const d = linkTarget(s, serviceId); if (ctx.tab) createServiceTab(d.id, d.url, { afterId: ctx.tab.id }); else openWindow(d.url, d.id); } });
     sep();
   }
 
@@ -1895,7 +2048,7 @@ async function showWebContextMenu(wc, params, ctx) {
       }
     });
   }
-  t.push({ label: 'Mini janela flutuante (sempre no topo)', accelerator: 'Ctrl+Shift+M', click: () => openWindow(wc.getURL(), serviceId, { mini: true }) });
+  t.push({ label: 'Mini janela flutuante (sempre no topo)', accelerator: 'Ctrl+Shift+M', click: () => openWindow(ctx.tab ? tabUrl(ctx.tab) : wc.getURL(), serviceId, { mini: true }) });
   t.push({ label: 'Silenciar página', type: 'checkbox', checked: wc.isAudioMuted(), click: () => { wc.setAudioMuted(!wc.isAudioMuted()); if (ctx.tab) { ctx.tab.muted = wc.isAudioMuted(); sendTabs(); } } });
   t.push({
     label: 'Captura de tela',
@@ -1912,7 +2065,7 @@ async function showWebContextMenu(wc, params, ctx) {
       { label: 'Restaurar (100%)', accelerator: 'Ctrl+0', click: () => setZoom(wc, 0, ctx.tab ? serviceId : null, true) }
     ]
   });
-  t.push({ label: 'Copiar endereço da página', click: () => clipboard.writeText(wc.getURL()) });
+  t.push({ label: 'Copiar endereço da página', click: () => clipboard.writeText(ctx.tab ? tabUrl(ctx.tab) : wc.getURL()) });
   t.push({ label: 'Abrir página no navegador padrão', enabled: /^https?:/i.test(wc.getURL()), click: () => safeOpenExternal(wc.getURL(), 'menu') });
   sep();
   t.push({ label: 'Inspecionar elemento', accelerator: 'F12', click: () => wc.inspectElement(params.x, params.y) });
@@ -1930,34 +2083,36 @@ function tabMenu(id) {
     Menu.buildFromTemplate([{ label: 'Fechar', click: () => closeTab(id) }]).popup({ window: win });
     return;
   }
-  const wc = ensureView(t).webContents;
+  // aba suspensa: abrir o menu não carrega a página (só as ações que precisam dela)
+  const wc = t.view ? t.view.webContents : null;
   const svc = getService(t.serviceId);
-  const mem = memoryOf(wc);
+  const mem = wc ? memoryOf(wc) : 0;
   Menu.buildFromTemplate([
-    { label: mem ? `Memória: ${mem} MB` : 'Memória: —', enabled: false },
+    { label: !wc ? 'Suspensa (sem gastar memória)' : mem ? `Memória: ${mem} MB` : 'Memória: —', enabled: false },
     { type: 'separator' },
-    { label: 'Recarregar', click: () => wc.reload() },
+    { label: 'Recarregar', enabled: !!wc, click: () => { if (t.view) t.view.webContents.reload(); } },
     { label: 'Recriar aba (corrige página travada/em branco)', click: () => recreateTab(t) },
     ...(store.get('adblock') === true ? [{ label: 'Bloquear anúncios nesta rede', type: 'checkbox', checked: adblockWanted(t.serviceId), click: (mi) => requirePin(() => setAdblockForService(t.serviceId, mi.checked), 'Bloqueador de anúncios') }] : []),
-    { label: 'Duplicar aba', click: () => createServiceTab(t.serviceId, wc.getURL(), { afterId: t.id }) },
-    { label: 'Voltar ao início da rede', click: () => wc.loadURL(svc.url) },
+    { label: 'Duplicar aba', click: () => createServiceTab(t.serviceId, tabUrl(t), { afterId: t.id }) },
+    { label: 'Voltar ao início da rede', click: () => { t.url = svc.url; if (t.view) t.view.webContents.loadURL(svc.url).catch(() => {}); activateTab(t.id); } },
     { type: 'separator' },
     { label: 'Abrir em nova janela', click: () => moveTabToWindow(t) },
-    { label: 'Mini janela flutuante (sempre no topo)', click: () => openWindow(wc.getURL(), t.serviceId, { mini: true }) },
+    { label: 'Mini janela flutuante (sempre no topo)', click: () => openWindow(tabUrl(t), t.serviceId, { mini: true }) },
     { label: 'Continuar reproduzindo em segundo plano', type: 'checkbox', checked: bgAllowed(t.serviceId), click: (mi) => setBgPlay(t.serviceId, mi.checked) },
     { label: 'Sempre ativa (não suspender para economizar RAM)', type: 'checkbox', checked: keepAlive(t.serviceId), click: (mi) => { store.set('alive', { ...(store.get('alive') || {}), [t.serviceId]: mi.checked }); sendConfig(); } },
     { label: 'Modo celular', type: 'checkbox', checked: isMobile(t.serviceId), click: () => toggleMobile(t.serviceId) },
-    { label: t.muted ? 'Reativar som da aba' : 'Silenciar aba', click: () => { wc.setAudioMuted(!wc.isAudioMuted()); t.muted = wc.isAudioMuted(); sendTabs(); } },
+    { label: t.muted ? 'Reativar som da aba' : 'Silenciar aba', click: () => { t.muted = !t.muted; if (t.view) t.view.webContents.setAudioMuted(t.muted); sendTabs(); } },
     { type: 'separator' },
     { label: `Sair da conta (${svc ? svc.name : ''})`, click: () => requirePin(() => logout(t.serviceId), 'Sair da conta') },
     { type: 'separator' },
     { label: 'Fechar', accelerator: 'Ctrl+W', click: () => closeTab(id) },
-    { label: 'Fechar outras abas', enabled: tabs.length > 1, click: () => tabs.filter((x) => x.id !== id).forEach((x) => closeTab(x.id)) },
-    { label: 'Fechar abas à direita', enabled: tabs.findIndex((x) => x.id === id) < tabs.length - 1, click: () => tabs.slice(tabs.findIndex((x) => x.id === id) + 1).forEach((x) => closeTab(x.id)) },
+    { label: 'Fechar outras abas', enabled: tabs.length > 1, click: () => closeTabs(tabs.filter((x) => x.id !== id), id) },
+    { label: 'Fechar abas à direita', enabled: tabs.findIndex((x) => x.id === id) < tabs.length - 1, click: () => closeTabs(tabs.slice(tabs.findIndex((x) => x.id === id) + 1), id) },
     { label: 'Reabrir aba fechada', accelerator: 'Ctrl+Shift+T', enabled: closedStack.length > 0, click: reopenClosed }
   ]).popup({ window: win });
 }
 
+const DOCK_MAX = 7; // o mesmo limite de arrastar para o dock (ui/app.js)
 function homeMenu(serviceId) {
   const svc = getService(serviceId);
   if (!svc) return;
@@ -1973,10 +2128,10 @@ function homeMenu(serviceId) {
     { label: 'Continuar reproduzindo em segundo plano', type: 'checkbox', checked: bgAllowed(serviceId), click: (mi) => setBgPlay(serviceId, mi.checked) },
     ...(store.get('adblock') === true ? [{ label: 'Bloquear anúncios nesta rede', type: 'checkbox', checked: adblockWanted(serviceId), click: (mi) => requirePin(() => setAdblockForService(serviceId, mi.checked), 'Bloqueador de anúncios') }] : []),
     {
-      label: inDock ? 'Remover do dock' : 'Fixar no dock', click: () => {
+      label: inDock ? 'Remover do dock' : dock.length >= DOCK_MAX ? `Fixar no dock (cheio: máximo ${DOCK_MAX})` : 'Fixar no dock', enabled: inDock || dock.length < DOCK_MAX, click: () => {
         const d = (store.get('dock') || []).filter((x) => x !== serviceId);
         if (!inDock) d.push(serviceId);
-        store.set('dock', d.slice(0, 6));
+        store.set('dock', d.slice(0, DOCK_MAX));
         sendConfig();
       }
     },
@@ -2008,12 +2163,7 @@ async function wipeService(serviceId) {
     t.url = svc ? svc.url : t.url;
     t.badge = 0;
     t.favicon = '';
-    if (t.view) {
-      const v = t.view;
-      t.view = null;
-      try { win.contentView.removeChildView(v); } catch {}
-      try { v.webContents.close(); } catch {}
-    }
+    dropView(t);
   }
   try { await oldSes.clearStorageData(); } catch {}
   try { await oldSes.clearCache(); } catch {}
@@ -2061,11 +2211,30 @@ async function logout(serviceId) {
   await wipeService(serviceId);
 }
 
-function removeCustom(serviceId) {
+// Exclui um site personalizado junto com o login e os dados dele (antes ficavam esquecidos no disco)
+async function removeCustom(serviceId) {
+  const svc = getService(serviceId);
+  if (!svc || !serviceId.startsWith('custom-')) return;
+  const r = await dialog.showMessageBox(win, {
+    type: 'warning', title: 'Excluir site', message: `Excluir ${svc.name}?`,
+    detail: 'O site sai do app e o login e os dados dele são apagados deste computador.',
+    buttons: ['Excluir', 'Cancelar'], defaultId: 1, cancelId: 1, noLink: true
+  });
+  if (r.response !== 0) return;
   for (const t of tabs.filter((x) => x.serviceId === serviceId)) closeTab(t.id);
+  await wipeService(serviceId);
+  for (let i = closedStack.length - 1; i >= 0; i--) if (closedStack[i].serviceId === serviceId) closedStack.splice(i, 1);
   store.set('custom', (store.get('custom') || []).filter((c) => c.id !== serviceId));
-  store.set('dock', (store.get('dock') || []).filter((x) => x !== serviceId));
+  for (const k of ['dock', 'hidden', 'order']) store.set(k, (store.get(k) || []).filter((x) => x !== serviceId));
+  for (const k of ['alive', 'bgPlay', 'mobile', 'linksInApp', 'adblockOff', 'iconBest', 'icons', 'favicons', 'perms', 'zoom', 'gen']) {
+    const o = { ...(store.get(k) || {}) };
+    delete o[serviceId];
+    store.set(k, o);
+  }
+  adSessions.delete(serviceId);
+  store.saveNow();
   sendConfig();
+  sendTabs();
 }
 
 // ---------------------------------------------------------------------------
@@ -2130,6 +2299,14 @@ function cmpVer(a, b) {
 }
 
 let updateBusy = false;
+// A verificação automática só mostra o aviso com você usando o app: antes ela trazia a janela para
+// a frente do que você estivesse fazendo, até com o app bloqueado, disfarçado ou minimizado.
+let updateWaiting = false;
+function attentionOk() { return !!win && !win.isDestroyed() && !hiddenMode() && win.isVisible() && !win.isMinimized() && win.isFocused(); }
+function checkLateUpdate() {
+  if (!updateWaiting) return;
+  setTimeout(() => { if (updateWaiting && attentionOk()) { updateWaiting = false; checkForUpdates(false); } }, 1500);
+}
 async function checkForUpdates(manual = false) {
   if (updateBusy) return;
   updateBusy = true;
@@ -2151,6 +2328,8 @@ async function checkForUpdates(manual = false) {
       return;
     }
     if (!manual && store.get('skipVersion') === latest) return;
+    if (!manual && !attentionOk()) { updateWaiting = true; log('atualização disponível: aviso esperando o app ser usado', latest); return; }
+    updateWaiting = false;
 
     const portable = isPortableMode && !!portableExePath();
     const assets = rel.assets || [];
@@ -2185,6 +2364,8 @@ async function checkForUpdates(manual = false) {
   }
 }
 
+// em scripts .cmd, um % no caminho (pasta "100%") seria lido como variável
+const batEsc = (x) => String(x).replace(/%/g, '%%');
 async function installUpdate(asset, portable) {
   if (!/^https:\/\/github\.com\/Buno-o\/MultiSocial\/releases\/download\//i.test(asset.browser_download_url || '')) {
     dialog.showMessageBox(win, { type: 'error', message: 'Endereço de atualização inválido.' });
@@ -2200,23 +2381,30 @@ async function installUpdate(asset, portable) {
     const res = await net.fetch(asset.browser_download_url, { headers: { 'User-Agent': 'MultiSocial-Updater' } });
     if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
     const total = asset.size || parseInt(res.headers.get('content-length') || '0', 10);
-    const out = fs.createWriteStream(file);
     const reader = res.body.getReader();
+    const sha = crypto.createHash('sha256');
+    const out = await fsp.open(file, 'w');
     let got = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      got += value.length;
-      if (!out.write(Buffer.from(value))) await new Promise((r) => out.once('drain', r));
-      if (total) { win.setProgressBar(got / total); send('update:progress', got / total); }
-    }
-    await new Promise((r, j) => { out.end(r); out.on('error', j); });
+    let pct = -1;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const b = Buffer.from(value);
+        got += b.length;
+        sha.update(b);
+        await out.writeFile(b);
+        const p = total ? Math.floor((got / total) * 100) : -1;
+        if (p !== pct) { pct = p; win.setProgressBar(got / total); send('update:progress', got / total); }
+      }
+      await out.sync();
+    } finally { await out.close().catch(() => {}); reader.cancel().catch(() => {}); }
     win.setProgressBar(-1);
     if (total && fs.statSync(file).size !== total) throw new Error('Download incompleto.');
     // confere o SHA-256 informado pelo GitHub para o arquivo da Release
     const m = /^sha256:([a-f0-9]{64})$/i.exec(String(asset.digest || ''));
     if (m) {
-      const h = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+      const h = sha.digest('hex');
       if (h.toLowerCase() !== m[1].toLowerCase()) { try { fs.unlinkSync(file); } catch {} throw new Error('O arquivo baixado não confere com o da Release (SHA-256 diferente). Atualização cancelada.'); }
       log('atualização: SHA-256 conferido');
     } else {
@@ -2235,8 +2423,8 @@ async function installUpdate(asset, portable) {
     fs.writeFileSync(script, [
       '@echo off',
       'chcp 65001 >nul',
-      `set "NEW=${file}"`,
-      `set "OLD=${target}"`,
+      `set "NEW=${batEsc(file)}"`,
+      `set "OLD=${batEsc(target)}"`,
       'set /a n=0',
       ':loop',
       'set /a n+=1',
@@ -2316,7 +2504,7 @@ function appIdle() {
   return !!(win && !win.isDestroyed() && (locked || win.isMinimized() || !win.isVisible()));
 }
 function canFreeze(t) {
-  if (t.type !== 'service' || !t.view || keepAlive(t.serviceId) || t.audible) return false;
+  if (t.type !== 'service' || !t.view || keepAlive(t.serviceId) || t.audible || transferring(t)) return false;
   try { if (t.view.webContents.isCurrentlyAudible()) return false; } catch {}
   return true;
 }
@@ -2324,13 +2512,15 @@ async function setTabFrozenNow(t, on) {
   const wc = t.view && t.view.webContents;
   if (!wc || wc.isDestroyed()) { frozenTabs.delete(t.id); return; }
   const d = wc.debugger;
-  // rede com "2º plano" (YouTube, Twitch, Kick…) tocando algo, mesmo sem som: não congela
-  if (on && bgAllowed(t.serviceId)) {
+  // rede com "2º plano" (YouTube, Twitch, Kick…) tocando algo, mesmo sem som, ou qualquer rede no
+  // meio de uma chamada: não congela
+  if (on) {
+    const live = bgAllowed(t.serviceId) ? 'true' : '(m.srcObject && m.srcObject.active)';
     let playing = false;
     let timer = null;
     try {
       playing = await Promise.race([
-        wc.executeJavaScript("[...document.querySelectorAll('video,audio')].some((m) => !m.paused && !m.ended)", true).catch(() => false),
+        wc.executeJavaScript(`[...document.querySelectorAll('video,audio')].some((m) => !m.paused && !m.ended && !!${live})`, true).catch(() => false),
         new Promise((r) => { timer = setTimeout(() => r(true), 1500); })
       ]);
     } catch {}
@@ -2367,6 +2557,8 @@ function applyIdle() {
     const cur = t.frozenWant === undefined ? frozenTabs.has(t.id) : t.frozenWant;
     if (want !== cur) jobs.push(setTabFrozen(t, want));
   }
+  // envio em andamento: congela essa rede quando terminar
+  if (idle && tabs.some((t) => t.view && !keepAlive(t.serviceId) && transferring(t))) idleTimer = setTimeout(applyIdle, 20000);
   if (jobs.length) Promise.all(jobs).then(() => log(idle ? 'redes congeladas' : 'redes descongeladas', frozenTabs.size));
 }
 // ao ficar em segundo plano espera 30 s (um minimizar rápido não congela nada); ao voltar, na hora
@@ -2385,6 +2577,23 @@ let pinFails = 0;
 let pinBlockedUntil = 0;
 const hiddenByLock = new Set();
 function hasPin() { return !!store.get('pinHash'); }
+// app escondido de propósito (bloqueado ou disfarçado): nada pode aparecer na tela
+function hiddenMode() { return locked || disguised; }
+// páginas das abas e das janelas soltas
+function allPages() {
+  const s = new Set(tabs.filter((t) => t.view).map((t) => t.view.webContents));
+  for (const w of BrowserWindow.getAllWindows()) if (w !== win) s.add(w.webContents);
+  return [...s].filter((wc) => !wc.isDestroyed());
+}
+// fecha o que fica fora da janela principal: ferramentas de desenvolvedor e vídeo flutuante (PiP)
+function closeFloating() {
+  const pip = 'document.pictureInPictureElement && document.exitPictureInPicture(); window.documentPictureInPicture && documentPictureInPicture.window && documentPictureInPicture.window.close(); 0';
+  for (const wc of [...allPages(), win.webContents]) {
+    try { if (wc.isDevToolsOpened()) wc.closeDevTools(); } catch {}
+    if (wc === win.webContents) continue;
+    try { for (const f of wc.mainFrame.framesInSubtree) f.executeJavaScript(pip).catch(() => {}); } catch {}
+  }
+}
 const PIN_N = 1 << 17; // scrypt "caro": ~0,3 s por tentativa (dificulta adivinhar o PIN copiando o config)
 function hashPin(pin, salt, N) {
   const n = N || 16384;
@@ -2412,6 +2621,8 @@ function lockApp() {
   for (const w of BrowserWindow.getAllWindows()) {
     if (w !== win && w.isVisible()) { hiddenByLock.add(w); w.hide(); }
   }
+  closeFloating();
+  pauseIfNotBg(activeTab()); // como ao minimizar: só continua tocando quem está marcado como "2º plano"
   layout();
   send('lock', true);
   focusPinField();
@@ -2441,6 +2652,15 @@ function pinSucceeded() {
   if (Number(store.get('pinFailCount'))) { store.set('pinFailCount', 0); store.saveNow(); send('pin:fails', 0); }
 }
 
+// confere o PIN com o mesmo limite de tentativas do desbloqueio (vale para qualquer lugar que peça o PIN)
+function checkPinLimited(pin) {
+  const now = Date.now();
+  if (now < pinBlockedUntil) return { ok: false, error: `Muitas tentativas. Aguarde ${Math.ceil((pinBlockedUntil - now) / 1000)}s.` };
+  if (!checkPin(pin)) return { ok: false, fails: pinFailed(), error: 'PIN incorreto.' };
+  pinSucceeded();
+  return { ok: true };
+}
+
 let unlocking = false;
 async function unlockApp(pin) {
   const now = Date.now();
@@ -2460,6 +2680,10 @@ async function unlockApp(pin) {
     try {
       await waitSealHelper();
       const r = await vault.openAll(PARTITIONS_DIR, VAULT_DIR, key, log);
+      if (r.busy) {
+        const why = r.busy === 'ENOSPC' || r.busy === 'EDQUOT' ? 'O disco está cheio: libere espaço' : 'Um arquivo está em uso por outro programa (antivírus?): espere um pouco';
+        return { ok: false, error: `${why} e tente de novo. Nada foi perdido.` };
+      }
       if (r.failed.length) {
         const names = r.failed.map((n) => (getService(n.replace(/^ms-/, '').replace(/-g\d+$/, '')) || {}).name || n);
         dialog.showMessageBox(win, { type: 'warning', message: 'Alguns dados não puderam ser abertos.', detail: `Estas redes vão começar deslogadas: ${names.join(', ')}.` });
@@ -2474,12 +2698,13 @@ async function unlockApp(pin) {
   if (activeTab() && activeTab().type === 'settings') settingsUntil = Date.now() + SETTINGS_GRACE;
   idleChanged();
   touchActivity();
-  for (const w of hiddenByLock) if (!w.isDestroyed()) w.show();
+  for (const w of hiddenByLock) if (!w.isDestroyed()) { if (disguised) hiddenByDisguise.add(w); else w.showInactive(); }
   hiddenByLock.clear();
   layout();
   send('lock', false);
   const wc = activeWc();
   if (wc) wc.focus();
+  checkLateUpdate();
   return { ok: true };
 }
 // ---- Configurações protegidas pelo PIN
@@ -2595,7 +2820,8 @@ async function waitSealHelper() {
 }
 function enableVault(pin) {
   if (!hasPin()) return { ok: false, error: 'Defina um PIN primeiro.' };
-  if (!checkPin(pin)) return { ok: false, error: 'PIN incorreto.' };
+  const c = checkPinLimited(pin);
+  if (!c.ok) return c;
   if (vaultOn()) return { ok: true };
   vaultKey = crypto.randomBytes(32);
   store.set('vault', wrapVaultKey(vaultKey, pin));
@@ -2686,17 +2912,17 @@ function wipeAndExit(remove) {
     const uninstaller = !isPortableMode ? path.join(path.dirname(process.execPath), 'Uninstall MultiSocial.exe') : '';
     const lines = [
       '@echo off', 'chcp 65001 >nul',
-      `set "P=${process.pid}"`, `set "D=${userData}"`,
+      `set "P=${process.pid}"`, `set "D=${batEsc(userData)}"`,
       ':w', 'tasklist /FI "PID eq %P%" 2>nul | find "%P%" >nul && (timeout /t 1 /nobreak >nul & goto w)',
       'set /a n=0', ':r', 'set /a n+=1', 'rmdir /s /q "%D%" >nul 2>&1',
       'if exist "%D%" if %n% lss 30 (timeout /t 1 /nobreak >nul & goto r)'
     ];
     if (remove) {
-      if (fastRoot) lines.push(`set "F=${fastRoot}"`, 'set /a n=0', ':f', 'set /a n+=1', 'rmdir /s /q "%F%" >nul 2>&1', 'if exist "%F%" if %n% lss 30 (timeout /t 1 /nobreak >nul & goto f)');
-      if (portable) lines.push(`set "X=${portable}"`, 'set /a n=0', ':x', 'set /a n+=1', 'del /f /q "%X%" >nul 2>&1', 'if exist "%X%" if %n% lss 30 (timeout /t 1 /nobreak >nul & goto x)');
-      if (uninstaller && fs.existsSync(uninstaller)) lines.push(`start "" /wait "${uninstaller}" /S`);
+      if (fastRoot) lines.push(`set "F=${batEsc(fastRoot)}"`, 'set /a n=0', ':f', 'set /a n+=1', 'rmdir /s /q "%F%" >nul 2>&1', 'if exist "%F%" if %n% lss 30 (timeout /t 1 /nobreak >nul & goto f)');
+      if (portable) lines.push(`set "X=${batEsc(portable)}"`, 'set /a n=0', ':x', 'set /a n+=1', 'del /f /q "%X%" >nul 2>&1', 'if exist "%X%" if %n% lss 30 (timeout /t 1 /nobreak >nul & goto x)');
+      if (uninstaller && fs.existsSync(uninstaller)) lines.push(`start "" /wait "${batEsc(uninstaller)}" /S`);
     } else {
-      lines.push(`start "" "${launchTarget()}"`);
+      lines.push(`start "" "${batEsc(launchTarget())}"`);
     }
     lines.push('del "%~f0"');
     const script = path.join(app.getPath('temp'), `multisocial-${remove ? 'remover' : 'zerar'}-${process.pid}.cmd`);
@@ -2834,17 +3060,19 @@ function registerIpc() {
   };
   const fromWeb = (e) => !!tabByWc(e.sender) || BrowserWindow.getAllWindows().some((w) => w !== win && w.webContents === e.sender);
   const trusted = (ch, e) => (ch.startsWith('ui:') ? fromUi(e) : ch.startsWith('web:') ? fromWeb(e) : true);
-  const guard = (ch, e) => {
+  const guard = (ch, e, retry) => {
     if (!trusted(ch, e)) { log('bloqueado: mensagem IPC de origem não confiável', ch); return true; }
     if (locked && ch.startsWith('ui:') && !LOCK_ALLOWED.has(ch)) return true;
     // ações das Configurações: só com as configurações liberadas pelo PIN
     if (SETTINGS_CH.has(ch)) {
-      if (!settingsOpen()) { log('pedindo PIN para', ch); requirePin(null, 'Configurações'); return true; }
+      // PIN vencido: pede e, com o PIN certo, conclui o que a pessoa tinha clicado (os "invoke" a
+      // própria interface repete, porque ela espera a resposta)
+      if (!settingsOpen()) { log('pedindo PIN para', ch); requirePin(retry || null, 'Configurações'); return true; }
       touchSettings();
     }
     return false;
   };
-  const on = (ch, fn) => _on(ch, (e, ...a) => (guard(ch, e) ? (ch === 'web:flags' ? (e.returnValue = {}) : undefined) : fn(e, ...a)));
+  const on = (ch, fn) => _on(ch, (e, ...a) => (guard(ch, e, () => fn(e, ...a)) ? (ch === 'web:flags' ? (e.returnValue = {}) : undefined) : fn(e, ...a)));
   const handle = (ch, fn) => _handle(ch, (e, ...a) => (guard(ch, e) ? null : fn(e, ...a)));
   ipcMain.on = on;
   ipcMain.handle = handle;
@@ -2860,6 +3088,7 @@ function registerIpc() {
 function registerIpcInner() {
   ipcMain.handle('ui:init', () => ({
     locked,
+    disguise: disguised ? { on: true, image: store.get('disguiseImage') || '' } : null,
     config: publicConfig(),
     services: allServices(),
     tabs: { active: activeId, tabs: tabs.map(tabInfo) },
@@ -2965,7 +3194,8 @@ function registerIpcInner() {
   ipcMain.on('ui:uninstall', () => confirmRemove());
   ipcMain.handle('ui:vault', (_e, on, pin) => {
     if (on) return enableVault(pin);
-    if (!checkPin(pin)) return { ok: false, error: 'PIN incorreto.' };
+    const c = checkPinLimited(pin);
+    if (!c.ok) return c;
     disableVault(); sendConfig(); return { ok: true };
   });
   ipcMain.on('ui:check-updates', () => checkForUpdates(true));
@@ -3030,6 +3260,11 @@ function matchKey(input, combo) {
   if (key === 'space') return k === ' ' || input.code === 'Space';
   return k === key || (key.length === 1 && input.code === 'Key' + key.toUpperCase());
 }
+function muteForDisguise(wc) {
+  if (!wc || wc.isDestroyed() || wc.isAudioMuted()) return;
+  wc.setAudioMuted(true);
+  mutedByDisguise.add(wc);
+}
 function setDisguise(on) {
   if (!win || win.isDestroyed() || disguised === on) return;
   disguised = on;
@@ -3037,20 +3272,22 @@ function setDisguise(on) {
     titleBeforeDisguise = win.getTitle();
     win.setTitle('Pasta1');
     for (const w of BrowserWindow.getAllWindows()) if (w !== win && w.isVisible()) { hiddenByDisguise.add(w); w.hide(); }
-    for (const t of tabs) {
-      const wc = t.view && t.view.webContents;
-      if (wc && !wc.isDestroyed() && !wc.isAudioMuted()) { wc.setAudioMuted(true); mutedByDisguise.add(wc); }
-    }
+    for (const wc of allPages()) muteForDisguise(wc);
+    closeFloating();
+    win.flashFrame(false);
     send('disguise', { on: true, image: store.get('disguiseImage') || '' });
   } else {
     win.setTitle(titleBeforeDisguise || 'MultiSocial');
-    for (const w of hiddenByDisguise) if (!w.isDestroyed() && !locked) w.show();
+    // ainda bloqueado: as janelas soltas esperam o PIN
+    for (const w of hiddenByDisguise) if (!w.isDestroyed()) { if (locked) hiddenByLock.add(w); else w.showInactive(); }
     hiddenByDisguise.clear();
     for (const wc of mutedByDisguise) if (!wc.isDestroyed()) wc.setAudioMuted(false);
     mutedByDisguise.clear();
     send('disguise', { on: false });
   }
   layout();
+  updateBadges();
+  if (!on) checkLateUpdate();
   log(on ? 'modo disfarce ligado' : 'modo disfarce desligado');
 }
 async function chooseDisguiseImage(clear) {
@@ -3059,11 +3296,25 @@ async function chooseDisguiseImage(clear) {
     filters: [{ name: 'Imagens', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] });
   if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
   const file = r.filePaths[0];
-  const st = fs.statSync(file);
-  if (st.size > 8 * 1024 * 1024) return { ok: false, error: 'Imagem muito grande (máximo 8 MB).' };
-  const ext = path.extname(file).slice(1).toLowerCase();
-  const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
-  store.set('disguiseImage', `data:${mime};base64,${fs.readFileSync(file).toString('base64')}`);
+  try {
+    if (fs.statSync(file).size > 30 * 1024 * 1024) return { ok: false, error: 'Imagem muito grande (máximo 30 MB).' };
+    // guarda reduzida (até 2560 px, JPEG): a imagem fica dentro das configurações, que são gravadas a
+    // cada mudança; o arquivo original inteiro (até 8 MB) deixava o app lento
+    let img = nativeImage.createFromPath(file);
+    if (img.isEmpty()) img = nativeImage.createFromBuffer(fs.readFileSync(file));
+    let url;
+    if (!img.isEmpty()) {
+      const { width, height } = img.getSize();
+      const k = Math.min(1, 2560 / Math.max(width, height));
+      if (k < 1) img = img.resize({ width: Math.round(width * k), height: Math.round(height * k), quality: 'good' });
+      url = `data:image/jpeg;base64,${img.toJPEG(88).toString('base64')}`;
+    } else { // formato que o Electron não reduz (webp): só se for pequeno
+      if (fs.statSync(file).size > 2 * 1024 * 1024) return { ok: false, error: 'Não consegui reduzir esta imagem. Use PNG ou JPG, ou um arquivo de até 2 MB.' };
+      const ext = path.extname(file).slice(1).toLowerCase();
+      url = `data:image/${ext === 'jpg' ? 'jpeg' : ext};base64,${fs.readFileSync(file).toString('base64')}`;
+    }
+    store.set('disguiseImage', url);
+  } catch (e) { return { ok: false, error: 'Não consegui abrir esta imagem: ' + String(e && e.message || e) }; }
   sendConfig();
   return { ok: true };
 }
@@ -3078,7 +3329,7 @@ function adblockWanted(serviceId) { return store.get('adblock') === true && !(st
 function startAdblock() {
   if (adblockStarted || store.get('adblock') !== true) return;
   adblockStarted = true;
-  adblock.init(app.getPath('userData'), log).then((ok) => { log('bloqueador pronto:', ok); sendConfig(); }).catch((e) => log('bloqueador falhou', String(e)));
+  adblock.init(app.getPath('userData'), log, sendConfig).then((ok) => { log('bloqueador pronto:', ok); sendConfig(); }).catch((e) => log('bloqueador falhou', String(e)));
 }
 function applyAdblock(serviceId) {
   const ses = adSessions.get(serviceId);
@@ -3187,6 +3438,11 @@ async function importBackup(password) {
 // Na abertura seguinte, antes de qualquer rede carregar: troca as pastas das redes pelas do
 // backup e aplica as configurações. Os cookies são gravados por dentro do app (ficam
 // criptografados de novo com a proteção deste PC) em startSessions.
+// sites personalizados vindos de um arquivo: só endereços http(s) e códigos no formato do app
+function cleanCustom(list) {
+  return (Array.isArray(list) ? list : []).filter((c) => c && /^custom-[a-z0-9]{1,24}$/i.test(String(c.id)) && /^https?:\/\//i.test(String(c.url)))
+    .map((c) => ({ ...c, name: String(c.name || 'Site').slice(0, 24), glyph: String(c.glyph || '').slice(0, 2) }));
+}
 function applyRestore() {
   if (!fs.existsSync(path.join(RESTORE_DIR, 'PRONTO'))) {
     try { fs.rmSync(RESTORE_DIR, { recursive: true, force: true }); } catch {}
@@ -3196,7 +3452,10 @@ function applyRestore() {
     const manifest = JSON.parse(fs.readFileSync(path.join(RESTORE_DIR, 'manifest.json'), 'utf8'));
     const cfg = manifest.config || {};
     const curGen = { ...(store.get('gen') || {}) };
-    for (const [k, v] of Object.entries(cfg)) if (!LOCAL_KEYS.includes(k) && k !== 'gen') store.set(k, v);
+    for (const [k, v] of Object.entries(cfg)) {
+      if (LOCAL_KEYS.includes(k) || k === 'gen' || !store.has(k)) continue; // só opções que o app conhece
+      store.set(k, k === 'custom' ? cleanCustom(v) : v);
+    }
     // pasta de cada rede ("geração" do login): só muda nas redes que vieram no backup. Antes, as
     // outras redes deste PC passavam a apontar para uma pasta inexistente (deslogavam) e as pastas
     // antigas das redes restauradas ficavam esquecidas no disco.
@@ -3270,7 +3529,8 @@ async function applyRestoredCookies() {
 // Ciclo de vida
 // ---------------------------------------------------------------------------
 app.on('second-instance', () => showMain());
-app.on('before-quit', () => { quitting = true; saveTabs(); store.saveNow(); sealOnExit(); });
+app.on('before-quit', () => { quitting = true; saveTabs(); store.saveNow(); });
+app.on('will-quit', () => { store.saveNow(); sealOnExit(); }); // só sela quando é certo que o app vai fechar
 app.on('window-all-closed', () => { if (quitting) app.quit(); });
 
 app.whenReady().then(async () => {

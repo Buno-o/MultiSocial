@@ -5,6 +5,37 @@
 - **Chave claro/escuro** na barra de cima, ao lado da engrenagem: um clique troca o tema, sem pedir o PIN.
 - A caixa de pesquisa da tela inicial não fica mais espremida quando há muitos sites.
 
+**Varredura completa do código** — tudo abaixo foi reproduzido e corrigido:
+
+*Seus dados*
+- Cofre: queda de energia, arquivo em uso ou disco cheio na hora de abrir ou fechar não apagam mais os logins.
+- Configurações: agora há uma cópia de segurança (também criptografada). Se faltar luz bem na hora de gravar, o app se recupera sozinho em vez de voltar zerado.
+- Dois downloads com o mesmo nome ao mesmo tempo: um apagava o outro. Agora ficam os dois.
+- Excluir um site personalizado apaga também o login e os dados dele do disco.
+- Fechar o app com um download em andamento avisa antes.
+
+*Chamadas, envios e rascunhos*
+- Trocar de aba, minimizar ou deixar o app em segundo plano não interrompe mais chamada de vídeo, envio de arquivo nem resposta de IA sendo escrita.
+- Aba com texto digitado e não enviado não é mais suspensa.
+
+*Bloqueio e modo disfarce*
+- Bloquear ou disfarçar também fecha o vídeo flutuante (PiP) e as ferramentas de desenvolvedor, e pausa os vídeos das redes sem "2º plano".
+- No disfarce, janelas soltas ficam mudas, janelas novas ficam escondidas, avisos de download não aparecem e o título continua o da planilha.
+- Janelas soltas não somem mais quando se usa o disfarce com o app bloqueado.
+- O aviso de atualização espera você usar o app, em vez de trazer a janela para a frente.
+- PIN errado ao ligar ou desligar o cofre também conta no limite de tentativas.
+
+*Uso do dia a dia*
+- Com o PIN das Configurações vencido, os botões pediam o PIN e depois não faziam nada. Agora concluem sozinhos.
+- Janela salva num monitor que não existe mais volta para a tela.
+- Trocar de aba ou recriar a página em tela cheia não cobre mais a barra de abas.
+- Aba silenciada continua muda depois de suspensa; abrir o menu de uma aba suspensa não a carrega; "Fechar outras abas" não carrega as que vai fechar.
+- Logos e listas do bloqueador que falharam sem internet tentam de novo sozinhas.
+- Página sem conexão guarda o endereço certo para tentar de novo.
+- Link de outra rede aberto "em nova aba" usa o login daquela rede; PDFs e arquivos gerados pelos sites abrem em janela; link de e-mail tem menu próprio.
+- Ctrl+Tab pula as Configurações quando o PIN venceu; "Fixar no dock" aceita 7 itens; zoom sempre salvo por rede; Ctrl+Shift+N move a aba, igual ao menu.
+- Se a interface travar, ela recarrega sozinha.
+
 ## Novidades da v1.13.0 — ícone novo e notificações sem texto
 
 - **Esconder o texto das notificações** (Configurações → Notificações): ligado, mostra só quem enviou e "Nova notificação"; desligado, mostra o texto da mensagem. Vale na hora para todas as redes. Vem desligado.

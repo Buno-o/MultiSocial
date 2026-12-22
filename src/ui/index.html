@@ -125,7 +125,7 @@
       <section>
         <h2>Desempenho e memória</h2>
         <label class="row">
-          <span><b>Suspender abas inativas</b><small>Fecha a página de abas sem uso para liberar RAM (a aba continua na barra e recarrega ao abrir). Mensageiros e abas tocando som nunca são suspensos.</small></span>
+          <span><b>Suspender abas inativas</b><small>Fecha a página de abas sem uso para liberar RAM (a aba continua na barra e recarrega ao abrir). Mensageiros, abas tocando som, em chamada, enviando arquivo ou com texto não enviado nunca são suspensas.</small></span>
           <select id="set-suspendMinutes">
             <option value="0">Nunca</option><option value="5">Após 5 minutos</option><option value="15">Após 15 minutos</option>
             <option value="30">Após 30 minutos</option><option value="60">Após 1 hora</option>
@@ -290,7 +290,7 @@
     </button>
   </div>
 
-  <script src="app.js"></script>
   <div id="disguise" class="hidden" aria-hidden="true"></div>
+  <script src="app.js"></script>
 </body>
 </html>

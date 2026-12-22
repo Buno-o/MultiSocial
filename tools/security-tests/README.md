@@ -61,3 +61,17 @@ Testes do executável empacotado (`npx electron-builder --linux dir`): `ELECTRON
 - `pin-test.js`: primeira abertura exige criar PIN; PIN não pode ser removido; Configurações, mudanças de configuração (exceto arrastar ícones do início), sair da conta e excluir site pedem o PIN, conferido no processo principal.
 - `backup-test.js` (fases A, B1, B2 com `PHASE=`): backup sem PIN liberado é recusado, senha curta recusada, arquivo sem nenhum dado legível, senha errada recusada, restauração devolve cookies (inclusive httpOnly), dados dos sites e configurações, mantendo o PIN do PC.
 - Bloqueador: anúncio (doubleclick) bloqueado, Awin e Lomadee liberados, anúncio escondido por filtro cosmético, também no executável empacotado.
+
+## Varredura completa (v1.13.1)
+
+Cada teste reproduz uma falha encontrada na leitura do código (falham na v1.13.0, passam na v1.13.1).
+
+- `varredura-dados.js` (só Node, `node tools/security-tests/varredura-dados.js src`): cofre e configurações com arquivo em uso, queda de energia e disco cheio.
+- `varredura-app.js` (T1–T31, com `--require`): bloqueio, disfarce, abas, downloads, atualização, menus. `ONLY=T10,T11` roda só alguns.
+- `varredura-chamada.js`: chamada de vídeo ao trocar de aba, minimizar e na suspensão.
+
+Os dois últimos usam este gancho no fim de uma **cópia** do `src/main.js` (nunca no original, porque dá acesso a tudo):
+
+```js
+if (process.env.MS_SELFTEST) global.__x = (code) => eval(code);
+```

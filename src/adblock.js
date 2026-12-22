@@ -13,6 +13,9 @@ const { ElectronBlocker } = require('@ghostery/adblocker-electron');
 
 const PRELOAD = require.resolve('@ghostery/adblocker-electron-preload');
 const DAY = 24 * 3600 * 1000;
+const RETRY = [60e3, 3 * 60e3, 10 * 60e3, 30 * 60e3]; // sem internet na primeira vez: tenta de novo nesses intervalos
+// listas em dia? (se a maioria falhou ao baixar, tenta de novo em 2 h em vez de esperar um dia)
+const isFresh = (m) => !!m && m.v === ENGINE_VERSION && Date.now() - m.at < ((m.fresh === undefined ? m.lists : m.fresh) < LISTS.length * 0.6 ? 2 * 3600 * 1000 : DAY);
 const ENGINE_VERSION = 1; // muda quando a lista de listas muda (força reconstruir)
 
 const GH = 'https://raw.githubusercontent.com/uBlockOrigin/uAssetsCDN/main';
@@ -108,6 +111,7 @@ async function downloadList(l) {
       if (l.hosts) text = hostsToFilters(text);
       await fsp.mkdir(path.dirname(file), { recursive: true });
       await fsp.writeFile(file, text);
+      fresh++;
       return text;
     } catch (e) { logFn('adblock: lista falhou', l.id, url, String(e && e.message || e)); }
   }
@@ -115,7 +119,9 @@ async function downloadList(l) {
   try { return await fsp.readFile(file, 'utf8'); } catch { return ''; }
 }
 
+let fresh = 0; // listas realmente baixadas agora (as outras vieram da cópia guardada)
 async function build() {
+  fresh = 0;
   const texts = [];
   let ok = 0;
   for (let i = 0; i < LISTS.length; i += 6) { // baixa de 6 em 6
@@ -129,7 +135,7 @@ async function build() {
   });
   await fsp.mkdir(dir, { recursive: true });
   await fsp.writeFile(path.join(dir, 'motor.bin'), Buffer.from(engine.serialize()));
-  await fsp.writeFile(path.join(dir, 'motor.json'), JSON.stringify({ v: ENGINE_VERSION, at: Date.now(), lists: ok, total: LISTS.length }));
+  await fsp.writeFile(path.join(dir, 'motor.json'), JSON.stringify({ v: ENGINE_VERSION, at: Date.now(), lists: ok, fresh, total: LISTS.length }));
   logFn('adblock: listas atualizadas', ok, 'de', LISTS.length);
   return engine;
 }
@@ -142,7 +148,7 @@ function registerIpc() {
 }
 
 // Carrega o motor salvo (rápido) e atualiza as listas uma vez por dia em segundo plano.
-async function init(userDataDir, log) {
+async function init(userDataDir, log, onReady) {
   dir = path.join(userDataDir, 'Bloqueador');
   if (log) logFn = log;
   registerIpc();
@@ -151,15 +157,23 @@ async function init(userDataDir, log) {
   if (meta && meta.v === ENGINE_VERSION) {
     try { blocker = ElectronBlocker.deserialize(new Uint8Array(await fsp.readFile(path.join(dir, 'motor.bin')))); } catch (e) { logFn('adblock: motor salvo ilegível', String(e)); }
   }
-  const stale = !meta || Date.now() - meta.at > DAY;
   if (!blocker) {
     // primeira vez: monta as listas agora
     try { await update(true); } catch (e) { logFn('adblock: não consegui atualizar', String(e && e.message || e)); }
-  } else if (stale) {
+  } else if (!isFresh(meta)) {
     // já tem as listas de antes: atualiza com calma depois de o app abrir (montar trava ~1 s)
     setTimeout(() => update().catch(() => {}), 90 * 1000).unref();
   }
   setInterval(() => update().catch(() => {}), 6 * 3600 * 1000).unref();
+  // sem internet na primeira vez (o PC acabou de ligar): antes só tentava de novo depois de 6 horas
+  const again = (i) => {
+    if (blocker) return;
+    setTimeout(async () => {
+      if (blocker) return;
+      try { await update(true); if (onReady) onReady(); } catch { again(i + 1); }
+    }, RETRY[Math.min(i, RETRY.length - 1)]).unref();
+  };
+  again(0);
   return !!blocker;
 }
 
@@ -170,7 +184,7 @@ async function update(force) {
       if (!force) {
         try {
           const meta = JSON.parse(await fsp.readFile(path.join(dir, 'motor.json'), 'utf8'));
-          if (blocker && meta.v === ENGINE_VERSION && Date.now() - meta.at < DAY) return status();
+          if (blocker && isFresh(meta)) return status();
         } catch {}
       }
       blocker = await build();
@@ -205,4 +219,4 @@ function disable(ses) {
   try { if (id) ses.unregisterPreloadScript(id); } catch {}
 }
 
-module.exports = { init, update, status, enable, disable, LISTS, hostsToFilters, AFFILIATE_EXCEPTIONS };
+module.exports = { RETRY, init, update, status, enable, disable, LISTS, hostsToFilters, AFFILIATE_EXCEPTIONS };

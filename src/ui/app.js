@@ -12,6 +12,22 @@ let selectedIdx = -1;
 // ---- Logos: tenta várias fontes ao mesmo tempo e fica com a melhor (maior) que carregar
 const iconCache = new Map();    // id -> url escolhida
 const iconPending = new Map();  // id -> Promise
+const iconFailed = new Set();   // sem logo por enquanto (tenta de novo quando a internet voltar)
+let iconRetries = 0;
+let iconRetryAt = 0;
+function retryIcons() {
+  if (!iconFailed.size) return;
+  iconFailed.clear();
+  renderHome();
+  if (tabState.tabs.some((t) => t.type === 'settings' && t.id === tabState.active)) renderSettings();
+}
+window.addEventListener('online', () => { iconRetries = 0; iconRetryAt = 0; setTimeout(retryIcons, 2000); });
+setInterval(() => { // tenta após 1, 4, 9 e 16 min; depois só quando a internet voltar
+  if (!iconFailed.size || document.hidden || iconRetries >= 4 || Date.now() < iconRetryAt) return;
+  iconRetries++;
+  iconRetryAt = Date.now() + ((iconRetries + 1) ** 2 - iconRetries ** 2) * 60000 - 5000;
+  retryIcons();
+}, 60000);
 function iconCandidates(svc) {
   const list = [];
   const add = (u, min) => { if (u && !list.some((x) => x.u === u)) list.push({ u, min }); };
@@ -44,6 +60,7 @@ function probeImage(u, timeout = 6000) {
 function resolveIcon(svc) {
   if (iconCache.has(svc.id)) return Promise.resolve(iconCache.get(svc.id));
   if (iconPending.has(svc.id)) return iconPending.get(svc.id);
+  if (iconFailed.has(svc.id)) return Promise.resolve(null);
   const cands = iconCandidates(svc);
   const p = Promise.all(cands.map((c) => probeImage(c.u))).then((sizes) => {
     let best = null;
@@ -54,7 +71,8 @@ function resolveIcon(svc) {
       const score = Math.min(w, 128) - i * 3;   // maior resolução vence; empate fica com a fonte mais confiável
       if (score > bestScore) { bestScore = score; best = c.u; }
     });
-    iconCache.set(svc.id, best);
+    // sem internet (ex.: o PC acabou de ligar) nenhuma logo carrega: não guarda a falha, tenta de novo depois
+    if (best) iconCache.set(svc.id, best); else iconFailed.add(svc.id);
     iconPending.delete(svc.id);
     if (best && (!config.iconBest || config.iconBest[svc.id] !== best)) ms.send('ui:icon-chosen', svc.id, best);
     return best;
@@ -226,6 +244,7 @@ function visibleServices() {
 }
 
 // ---- arrastar e soltar ícones (reordenar o início e o dock)
+const DOCK_MAX = 7;      // o mesmo limite do menu "Fixar no dock" (main.js)
 let dragSvc = null;      // { id, from: 'grid' | 'dock' }
 function clearDropMarks() {
   document.querySelectorAll('.drop-left, .drop-right, .drag-src').forEach((n) => n.classList.remove('drop-left', 'drop-right', 'drag-src'));
@@ -263,7 +282,7 @@ function enableDrag(a, svc, from) {
       const d = (config.dock || []).filter((x) => x !== src.id);
       let i = d.indexOf(svc.id) + (right ? 1 : 0);
       d.splice(i, 0, src.id);
-      ms.invoke('ui:set-config', 'dock', d.slice(0, 7));
+      ms.invoke('ui:set-config', 'dock', d.slice(0, DOCK_MAX));
     } else {
       if (src.from === 'dock') { // tirou do dock e soltou no início: remove do dock
         ms.invoke('ui:set-config', 'dock', (config.dock || []).filter((x) => x !== src.id));
@@ -288,7 +307,7 @@ $('#dock').addEventListener('drop', (e) => {
   clearDropMarks();
   const d = (config.dock || []).filter((x) => x !== src.id);
   d.push(src.id);
-  ms.invoke('ui:set-config', 'dock', d.slice(0, 7));
+  ms.invoke('ui:set-config', 'dock', d.slice(0, DOCK_MAX));
 });
 $('#home').addEventListener('dragover', (e) => { if (dragSvc && dragSvc.from === 'dock') e.preventDefault(); });
 $('#home').addEventListener('drop', (e) => {
@@ -370,7 +389,9 @@ function setClockRunning(on) {
 }
 function tickClock() {
   const d = new Date();
-  $('#clock').textContent = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const time = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  if ($('#clock').textContent === time && $('#date').textContent) return; // só redesenha quando o minuto muda
+  $('#clock').textContent = time;
   const txt = d.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
   $('#date').textContent = txt.charAt(0).toUpperCase() + txt.slice(1);
 }
@@ -393,9 +414,21 @@ $('#search').addEventListener('keydown', (e) => {
   }
 });
 
+// Ações protegidas: com o PIN vencido o app responde "null" e abre o pedido de PIN. Espera a pessoa
+// digitar e repete a ação sozinho (antes, o botão simplesmente não fazia nada).
+let pinWaiters = [];
+function pinAnswered(ok) { const l = pinWaiters; pinWaiters = []; for (const f of l) f(ok); }
+async function secureInvoke(ch, ...args) {
+  const r = await ms.invoke(ch, ...args);
+  if (r !== null) return r;
+  const ok = await new Promise((res) => pinWaiters.push(res));
+  if (!ok) return { ok: false, canceled: true, error: '' };
+  return (await ms.invoke(ch, ...args)) || { ok: false, error: 'Não foi possível concluir. Tente de novo.' };
+}
+
 // ------------------------------------------------------------------ Site personalizado
 async function addCustom(name, url, color, errEl) {
-  const r = await ms.invoke('ui:add-custom', { name, url, color });
+  const r = await secureInvoke('ui:add-custom', { name, url, color });
   if (!r.ok) { errEl.textContent = r.error; return false; }
   errEl.textContent = '';
   return true;
@@ -523,7 +556,7 @@ for (const k of SETTING_KEYS) {
     ms.invoke('ui:set-config', k, v);
   });
 }
-$('#dl-change').onclick = () => ms.invoke('ui:pick-download-dir');
+$('#dl-change').onclick = () => secureInvoke('ui:pick-download-dir');
 $('#dl-open').onclick = () => ms.send('ui:open-download-dir');
 $('#clear-all').onclick = () => ms.send('ui:clear-all');
 $('#uninstall').onclick = () => ms.send('ui:uninstall');
@@ -652,14 +685,15 @@ function showPinAsk(reason) {
   document.body.appendChild(back);
   const f = back.querySelector('form');
   setTimeout(() => f.pin.focus(), 50);
-  const close = () => { back.remove(); askOpen = null; };
+  const close = (ok) => { back.remove(); askOpen = null; pinAnswered(ok === true); };
   back.querySelector('[data-cancel]').onclick = () => { ms.send('ui:pin-cancel'); close(); };
   back.querySelector('[data-forgot]').onclick = () => { ms.send('ui:pin-cancel'); close(); ms.send('ui:reset-all'); };
   f.addEventListener('keydown', (e) => { if (e.key === 'Escape') { ms.send('ui:pin-cancel'); close(); } });
   f.addEventListener('submit', async (e) => {
     e.preventDefault();
     const r = await ms.invoke('ui:pin-confirm', f.pin.value);
-    if (r.ok) { close(); return; }
+    if (!r) return; // bloqueou enquanto digitava
+    if (r.ok) { close(true); return; }
     f.pin.value = '';
     back.querySelector('.error').textContent = r.wait ? `Muitas tentativas. Aguarde ${r.wait}s.` : 'PIN incorreto.';
   });
@@ -703,7 +737,7 @@ function buildSheet() {
     <div class="sh-grid"><table><thead><tr><th></th>${cols.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
     <div class="sh-tabs"><span class="on">Planilha1</span><span>Planilha2</span><span>Resumo</span></div>`;
 }
-ms.on('disguise', (d) => {
+function showDisguise(d) {
   const box = $('#disguise');
   if (!d || !d.on) { box.classList.add('hidden'); box.innerHTML = ''; return; }
   document.querySelectorAll('.modal-back').forEach((m) => { m.dataset.disguiseHidden = '1'; m.style.display = 'none'; });
@@ -711,10 +745,11 @@ ms.on('disguise', (d) => {
   if (d.image) { const img = document.createElement('img'); img.src = d.image; img.alt = ''; box.appendChild(img); box.classList.add('img'); }
   else { box.classList.remove('img'); box.innerHTML = buildSheet(); }
   box.classList.remove('hidden');
-});
+}
+ms.on('disguise', showDisguise);
 ms.on('disguise', (d) => { if (!d || !d.on) document.querySelectorAll('.modal-back[data-disguise-hidden]').forEach((m) => { m.style.display = ''; delete m.dataset.disguiseHidden; }); });
-$('#disguise-img').onclick = async () => { const r = await ms.invoke('ui:disguise-image', false); if (r && r.error) alert(r.error); };
-$('#disguise-img-clear').onclick = () => ms.invoke('ui:disguise-image', true);
+$('#disguise-img').onclick = async () => { const r = await secureInvoke('ui:disguise-image', false); if (r && r.error) alert(r.error); };
+$('#disguise-img-clear').onclick = () => secureInvoke('ui:disguise-image', true);
 $('#disguise-test').onclick = () => { const k = $('#set-disguiseKey'); $('#disguise-img-status').textContent = `Aperte ${k.options[k.selectedIndex].text} para voltar.`; ms.send('ui:disguise-test'); };
 
 // Pergunta da primeira abertura: ativar o bloqueador de anúncios?
@@ -741,9 +776,9 @@ $('#adblock-update').onclick = async () => {
   const b = $('#adblock-update');
   b.disabled = true;
   $('#adblock-status').textContent = 'Atualizando as listas…';
-  const r = await ms.invoke('ui:adblock-update').catch(() => undefined);
+  const r = await secureInvoke('ui:adblock-update').catch(() => undefined);
   b.disabled = false;
-  if (r === null) { $('#adblock-status').textContent = 'Confirme o PIN e clique de novo.'; return; }
+  if (r && r.canceled) { renderSettings(); return; }
   if (!r || !r.ok) $('#adblock-status').textContent = 'Não foi possível atualizar agora (sem internet?). As listas anteriores continuam valendo.';
   else $('#adblock-status').textContent = `${r.lists} de ${r.total} listas carregadas · atualizadas ${new Date(r.at).toLocaleString('pt-BR')}.`;
 };
@@ -778,9 +813,8 @@ function backupModal(mode) {
     const btn = f.querySelector('.btn.primary');
     btn.disabled = true;
     err.textContent = '';
-    const r = await ms.invoke(exp ? 'ui:backup-export' : 'ui:backup-import', f.pw.value).catch(() => ({ ok: false, error: 'Erro inesperado.' }));
+    const r = await secureInvoke(exp ? 'ui:backup-export' : 'ui:backup-import', f.pw.value).catch(() => ({ ok: false, error: 'Erro inesperado.' }));
     btn.disabled = false;
-    if (r === null) { err.textContent = 'Confirme o PIN e clique de novo.'; return; }
     if (!r || r.canceled) return;
     if (!r.ok) { err.textContent = r.error || 'Não foi possível concluir.'; return; }
     back.remove();
@@ -804,7 +838,7 @@ function vaultModal() {
   f.addEventListener('keydown', (e) => { if (e.key === 'Escape') back.remove(); });
   f.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const r = await ms.invoke('ui:vault', on, f.cur.value);
+    const r = await secureInvoke('ui:vault', on, f.cur.value);
     if (!r.ok) { back.querySelector('.error').textContent = r.error; return; }
     back.remove();
   });
@@ -827,6 +861,7 @@ function setLocked(on) {
   // os pedidos removidos acima precisam poder abrir de novo depois do desbloqueio
   askOpen = null;
   adAskOpen = false;
+  pinAnswered(false);
   if (on) { $('#unlock-pin').value = ''; $('#unlock-error').textContent = ''; setTimeout(() => $('#unlock-pin').focus(), 50); }
 }
 ms.on('lock', setLocked);
@@ -916,6 +951,7 @@ ms.on('downloads', (d) => {
   renderTabs();
   setClockRunning(tabState.active === 'home');
   if (init.locked) setLocked(true);
+  if (init.disguise) showDisguise(init.disguise);
   if (!config.hasPin) showCreatePin(); // primeira abertura: PIN obrigatório
   else if (!init.locked) setTimeout(askAdblock, 600);
 })();

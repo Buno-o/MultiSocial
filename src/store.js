@@ -26,6 +26,7 @@ const DEFAULTS = {
   micDriverProcessing: true,  // usa a redução de ruído do driver/Windows (desliga captura RAW do Chromium)
   externalLinks: true,        // links para outros sites abrem no navegador padrão
   linksInApp: {},             // { serviceId: false } = links desse site sempre no navegador padrão
+  portableExe: '',            // último .exe portátil usado (para o atualizador e os atalhos)
   shellIcon: '',              // último ícone aplicado na barra de tarefas/atalhos
   pinFailCount: 0,             // PINs errados seguidos (não zera ao fechar/reiniciar)
   wipeAfterFails: true,       // apagar tudo com 15 PINs errados seguidos
@@ -56,7 +57,7 @@ const DEFAULTS = {
   autoLockMinutes: 0,
   bgPlay: {},                 // por rede: true = continua tocando em 2º plano (sobrepõe o padrão)
   disablePasskeys: true,      // bloqueia popup de chave de acesso/pendrive
-  perms: {},                  // permissões lembradas por rede        // pausar vídeos ao trocar de aba
+  perms: {},                  // permissões lembradas por rede
   autoUpdateCheck: true,
   skipVersion: '',
   lastUpdateCheck: 0,
@@ -82,6 +83,8 @@ let safe = null;      // safeStorage do Electron
 let frozen = false;   // reset em andamento: não grava mais nada
 let early = {};       // valores definidos antes de ler o config.dat
 let loadError = '';
+let savedTxt = '';    // último conteúdo gravado (não regrava se nada mudou)
+let savedBoot = '';
 
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 
@@ -98,25 +101,45 @@ function init(userDataDir) {
 // Chamado quando o app termina de iniciar: lê o config criptografado e passa a gravar só nele.
 function finishLoad(safeStorage) {
   try { safe = safeStorage && safeStorage.isEncryptionAvailable() ? safeStorage : null; } catch { safe = null; }
-  if (fs.existsSync(encFile)) {
+  const bak = encFile + '.bak';
+  if (fs.existsSync(encFile) || fs.existsSync(bak)) {
     if (!safe) { loadError = 'criptografia do Windows indisponível'; encReady = true; return; }
-    try {
-      const obj = JSON.parse(safe.decryptString(fs.readFileSync(encFile)));
-      data = Object.assign({}, DEFAULTS, obj, early);
-    } catch (e) {
-      // não é desta conta do Windows (copiado de outro PC/usuário) ou está corrompido
+    let obj = null;
+    try { obj = readEnc(encFile); } catch (e) {
       loadError = String(e && e.message || e);
+      // arquivo estragado (ex.: faltou luz bem na hora de gravar): usa a cópia de segurança
+      try { obj = readEnc(bak); loadError += ' (recuperado da cópia de segurança)'; } catch {}
       try { fs.renameSync(encFile, encFile + '.ilegivel'); } catch {}
-      data = Object.assign({}, DEFAULTS, early);
+      // nem a cópia abre: não é desta conta do Windows (copiado de outro PC/usuário)
+      if (!obj) { try { fs.renameSync(bak, bak + '.ilegivel'); } catch {} }
     }
+    data = Object.assign({}, DEFAULTS, obj || {}, early);
   }
   encReady = true;
   saveNow();
 }
 
+// lê e abre o config criptografado; se o arquivo estiver em uso (antivírus), tenta por ~2 s
+function readEnc(f) {
+  for (let i = 0; ; i++) {
+    let raw;
+    try { raw = fs.readFileSync(f); } catch (e) {
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes(e.code) || i >= 10) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+      continue;
+    }
+    const obj = JSON.parse(safe.decryptString(raw));
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('config inválido');
+    return obj;
+  }
+}
+
+// Grava num arquivo temporário, espera chegar ao disco e só então troca: com queda de energia
+// fica o arquivo antigo ou o novo, nunca um pela metade.
 function writeAtomic(f, buf) {
   const tmp = f + '.tmp';
-  fs.writeFileSync(tmp, buf);
+  const fd = fs.openSync(tmp, 'w');
+  try { fs.writeFileSync(fd, buf); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   fs.renameSync(tmp, f);
 }
 
@@ -127,10 +150,16 @@ function saveNow() {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const boot = {};
     for (const k of BOOT_KEYS) boot[k] = data[k];
-    writeAtomic(bootFile, JSON.stringify(boot));
+    const bootTxt = JSON.stringify(boot);
+    if (bootTxt !== savedBoot) { writeAtomic(bootFile, bootTxt); savedBoot = bootTxt; }
     if (!encReady) return;
     if (safe) {
-      writeAtomic(encFile, safe.encryptString(JSON.stringify(data)));
+      const txt = JSON.stringify(data);
+      if (txt === savedTxt) return; // nada mudou
+      const enc = safe.encryptString(txt);
+      writeAtomic(encFile, enc);
+      savedTxt = txt;
+      writeAtomic(encFile + '.bak', enc); // cópia de segurança (sempre igual, também criptografada)
       try { fs.rmSync(file, { force: true }); } catch {}
     } else if (!fs.existsSync(encFile)) {
       writeAtomic(file, JSON.stringify(data, null, 2));
@@ -147,6 +176,7 @@ module.exports = {
   init,
   finishLoad,
   get: (k) => data[k],
+  has: (k) => Object.prototype.hasOwnProperty.call(DEFAULTS, k),
   set: (k, v) => { data[k] = v; if (!encReady) early[k] = v; save(); },
   all: () => data,
   saveNow,

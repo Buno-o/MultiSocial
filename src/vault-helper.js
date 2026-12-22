@@ -18,6 +18,7 @@ try { app.disableHardwareAcceleration(); } catch {}
 const VAULT_DIR = path.join(dir, 'Vault');
 const LOCK = path.join(VAULT_DIR, 'selando.lock');
 const logFile = path.join(VAULT_DIR, 'cofre.log');
+try { if (fs.statSync(logFile).size > 256 * 1024) fs.renameSync(logFile, logFile + '.antigo'); } catch {}
 const log = (...a) => { try { fs.appendFileSync(logFile, `[${new Date().toISOString()}] ${a.join(' ')}\n`); } catch {} };
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
@@ -32,6 +33,9 @@ function main() {
   if (check !== vault.checkValue(key)) { log('chave não confere; nada foi selado'); return 4; }
   // espera o MultiSocial fechar de verdade
   for (let i = 0; ppid && alive(ppid) && i < 600; i++) sleep(200);
+  // ainda aberto depois de 2 min: selar agora apagaria dados em uso. Deixa como está; na próxima
+  // abertura as pastas abertas continuam valendo e são seladas ao fechar.
+  if (ppid && alive(ppid)) { log('o app não fechou; nada foi selado'); return 6; }
   // os processos do navegador podem segurar arquivos por mais alguns segundos
   for (let attempt = 1; attempt <= 40; attempt++) {
     try {

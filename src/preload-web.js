@@ -198,9 +198,6 @@ window.addEventListener('message', (e) => {
   if (e.source === window && e.data && e.data.__ms === 'notif-click') {
     ipcRenderer.send('web:notif-click');
   }
-  if (e.source === window && e.data && e.data.__ms === 'rec-status') {
-    ipcRenderer.send('web:rec-status', e.data.state);
-  }
 });
 
 // ---------------------------------------------------------------------------
@@ -227,7 +224,7 @@ window.addEventListener('message', (e) => {
     s.width = '30px';
     s.height = '30px';
     s.borderRadius = '50%';
-    s.background = 'rgba(20,22,29,.82)';
+    s.background = 'rgba(6,8,11,.82)';
     s.border = '1px solid rgba(255,255,255,.12)';
     s.boxShadow = '0 4px 14px rgba(0,0,0,.35)';
     s.display = 'flex';
@@ -254,8 +251,8 @@ window.addEventListener('message', (e) => {
     p.setAttribute('d', d);
     svg.appendChild(p);
     b.appendChild(svg);
-    b.addEventListener('mouseenter', () => { s.background = 'rgba(108,124,255,.95)'; });
-    b.addEventListener('mouseleave', () => { s.background = 'rgba(20,22,29,.82)'; });
+    b.addEventListener('mouseenter', () => { s.background = 'rgba(31,184,168,.95)'; });
+    b.addEventListener('mouseleave', () => { s.background = 'rgba(6,8,11,.82)'; });
     const stop = (e) => { e.preventDefault(); e.stopPropagation(); };
     b.addEventListener('pointerdown', stop, true);
     b.addEventListener('mousedown', stop, true);
@@ -477,7 +474,7 @@ window.addEventListener('message', (e) => {
     bar = mk('div', {
       position: 'fixed', left: '0', top: '0', height: H + 'px', display: 'flex', alignItems: 'center', gap: '6px',
       padding: '0 8px', boxSizing: 'border-box', borderRadius: '12px',
-      background: 'rgba(14,16,22,.78)', backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)',
+      background: 'rgba(6,8,11,.8)', backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)',
       border: '1px solid rgba(255,255,255,.10)', boxShadow: '0 6px 20px rgba(0,0,0,.35)',
       color: '#fff', font: '500 12px "Segoe UI Variable", "Segoe UI", system-ui, sans-serif', userSelect: 'none',
       opacity: '0', transform: 'translateY(8px)', transition: 'opacity 110ms ease-out, transform 140ms cubic-bezier(.2,.9,.3,1.3)',

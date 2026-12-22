@@ -108,8 +108,7 @@ async function createBackup(file, password, manifest, partitionsDir, onProgress 
     throw e;
   }
   await fh.close();
-  await fsp.rm(file, { force: true }).catch(() => {});
-  await fsp.rename(tmp, file);
+  await fsp.rename(tmp, file); // troca de uma vez: se falhar, um backup antigo com o mesmo nome continua inteiro
   return (await fsp.stat(file)).size;
 }
 
