@@ -73,6 +73,11 @@ ipcRenderer.on('ms:audible', (_e, on) => {
   try { const r = document.documentElement; if (!r) return; if (on) r.setAttribute('data-ms-audible', ''); else r.removeAttribute('data-ms-audible'); } catch (e) {}
 });
 
+// Liga/desliga o texto das notificações na hora, sem recarregar a página
+ipcRenderer.on('ms:notif-no-text', (_e, on) => {
+  try { webFrame.executeJavaScript(`window.dispatchEvent(new CustomEvent('ms-notif-no-text', { detail: ${on === true} }))`); } catch (e) {}
+});
+
 // Qualidade do microfone: desliga a supressão de ruído / ganho automático do navegador,
 // que deixavam a voz picotada e "abafada" (mensagens de voz do WhatsApp, Discord etc.).
 if (flags.mic && flags.mic !== 'site') {
@@ -160,9 +165,24 @@ try {
     try {
       const N = window.Notification;
       if (!N || N.__ms) return;
+      // "Esconder o texto das notificações": fica só o título (quem enviou), sem texto nem imagem
+      let noText = ${flags.notifNoText === true};
+      window.addEventListener('ms-notif-no-text', (e) => { noText = e.detail === true; });
+      const clean = (o) => {
+        if (!noText || !o) return o;
+        const c = Object.assign({}, o);
+        if (c.body) c.body = 'Nova notificação';
+        delete c.image; delete c.actions;
+        return c;
+      };
+      const SR = window.ServiceWorkerRegistration && ServiceWorkerRegistration.prototype;
+      if (SR && SR.showNotification) {
+        const show = SR.showNotification;
+        SR.showNotification = function (title, opts) { return show.call(this, title, clean(opts)); };
+      }
       class MSNotification extends N {
         constructor(title, opts) {
-          super(title, opts);
+          super(title, clean(opts));
           this.addEventListener('click', () => window.postMessage({ __ms: 'notif-click' }, '*'));
         }
       }

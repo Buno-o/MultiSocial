@@ -427,7 +427,7 @@ function showAddModal() {
 
 // ------------------------------------------------------------------ Configurações
 const NUM_KEYS = new Set(['suspendMinutes', 'autoLockMinutes']);
-const SETTING_KEYS = ['wipeAfterFails', 'disguiseOn', 'disguiseKey', 'adblock', 'bgFreeze', 'audioSaver', 'mediaBar', 'spellLang', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'lockOnStart', 'lockOnHide', 'hideNotifWhenLocked', 'autoLockMinutes', 'disablePasskeys', 'autoUpdateCheck', 'confirmClose', 'startWithWindows', 'startMinimized', 'restoreTabs', 'notifications', 'flashTaskbar', 'askDownload', 'theme', 'iconSize', 'hwAccel'];
+const SETTING_KEYS = ['wipeAfterFails', 'disguiseOn', 'disguiseKey', 'adblock', 'bgFreeze', 'audioSaver', 'mediaBar', 'spellLang', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'lockOnStart', 'lockOnHide', 'hideNotifWhenLocked', 'autoLockMinutes', 'disablePasskeys', 'autoUpdateCheck', 'confirmClose', 'startWithWindows', 'startMinimized', 'restoreTabs', 'notifications', 'notifNoText', 'flashTaskbar', 'askDownload', 'theme', 'iconSize', 'hwAccel'];
 function renderSettings() {
   for (const k of SETTING_KEYS) {
     const input = document.getElementById('set-' + k);

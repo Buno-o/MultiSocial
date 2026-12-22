@@ -1,5 +1,6 @@
-## Novidades da v1.12.1 — ícone novo
+## Novidades da v1.13.0 — ícone novo e notificações sem texto
 
+- **Esconder o texto das notificações** (Configurações → Notificações): ligado, mostra só quem enviou e "Nova notificação"; desligado, mostra o texto da mensagem. Vale na hora para todas as redes. Vem desligado.
 - Ícone novo: escudo neon com balão de conversa (privacidade + mensagens). Se o Windows ainda mostrar o ícone antigo na barra de tarefas, desafixe e fixe o app de novo.
 
 ## Novidades da v1.12.0 — novos sites, modo disfarce e proteção do PIN

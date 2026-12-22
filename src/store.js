@@ -46,6 +46,7 @@ const DEFAULTS = {
   gen: {},                    // geração da pasta de dados de cada rede (muda ao sair da conta)
   pendingWipe: [],            // pastas a apagar na próxima abertura
   pinN: 0,
+  notifNoText: false,         // notificações sem a prévia do texto (só o nome e "Nova notificação")
   hideNotifWhenLocked: false, // não mostrar notificações com o app bloqueado
   pinHash: '',                // PIN (scrypt)
   pinSalt: '',

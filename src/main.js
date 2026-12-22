@@ -2740,10 +2740,10 @@ async function setConfig(key, value, fromUi) {
   }
   const allowed = ['confirmClose', 'restoreTabs', 'startWithWindows', 'startMinimized', 'notifications', 'flashTaskbar',
     'askDownload', 'hidden', 'dock', 'theme', 'iconSize', 'hwAccel', 'autoUpdateCheck', 'disablePasskeys', 'bgPlay',
-    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'spellLang', 'bgFreeze', 'audioSaver', 'linksInApp', 'adblock', 'wipeAfterFails', 'disguiseOn', 'disguiseKey'];
+    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'notifNoText', 'spellLang', 'bgFreeze', 'audioSaver', 'linksInApp', 'adblock', 'wipeAfterFails', 'disguiseOn', 'disguiseKey'];
   if (!allowed.includes(key)) return;
   if (key === 'spellLang' && !['pt', 'pt-en', 'off'].includes(value)) return;
-  if (key === 'adblock' && typeof value !== 'boolean') return;
+  if ((key === 'adblock' || key === 'notifNoText') && typeof value !== 'boolean') return;
   if ((key === 'wipeAfterFails' || key === 'disguiseOn') && typeof value !== 'boolean') return;
   if (key === 'disguiseKey' && !DISGUISE_KEYS.includes(value)) return;
   if (key === 'linksInApp') {
@@ -2756,6 +2756,12 @@ async function setConfig(key, value, fromUi) {
   }
   store.set(key, value);
   if (key === 'spellLang') applySpellAll();
+  if (key === 'notifNoText') {
+    // vale na hora, sem recarregar as páginas (abas e janelas soltas)
+    const wcs = new Set(tabs.filter((t) => t.view).map((t) => t.view.webContents));
+    for (const w of BrowserWindow.getAllWindows()) if (w !== win) wcs.add(w.webContents);
+    for (const wc of wcs) { try { wc.send('ms:notif-no-text', value); } catch {} }
+  }
   if (key === 'bgFreeze' || key === 'alive') applyIdle();
   if (key === 'adblock') { applyAdblockAll(); for (const t of tabs.filter((x) => x.view)) { try { t.view.webContents.reload(); } catch {} } }
   if (key === 'startWithWindows') applyStartup();
@@ -2932,7 +2938,7 @@ function registerIpcInner() {
     // auto = em todos os sites, só nos vídeos que não têm linha do tempo própria (verificado vídeo a vídeo)
     const mediaBar = mode !== 'off';
     const mediaAll = mode === 'all';
-    e.returnValue = { audioSaver: store.get('audioSaver') !== false, disablePasskeys: store.get('disablePasskeys') !== false, mic: store.get('micMode') || 'natural', mediaBar, mediaAll, service: svc ? svc.id : '' };
+    e.returnValue = { notifNoText: store.get('notifNoText') === true, audioSaver: store.get('audioSaver') !== false, disablePasskeys: store.get('disablePasskeys') !== false, mic: store.get('micMode') || 'natural', mediaBar, mediaAll, service: svc ? svc.id : '' };
   });
   ipcMain.on('ui:reset-perms', () => { store.set('perms', {}); dialog.showMessageBox(win, { type: 'info', message: 'Permissões redefinidas.', detail: 'Os sites vão perguntar de novo antes de usar câmera, microfone, tela ou área de transferência.' }); });
   let lastNotifClick = 0;
