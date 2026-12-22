@@ -1,5 +1,6 @@
 import os, sys
 OUT = sys.argv[1] if len(sys.argv) > 1 else '.'
+os.makedirs(OUT, exist_ok=True)
 # Gera o ícone do MultiSocial (escudo neon com balão): PNGs e .ico. Uso: python3 tools/gerar-icone.py pasta_de_saida
 import cairo, math
 from PIL import Image
@@ -31,5 +32,5 @@ render(1024).write_to_png(OUT + '/neon-1024.png')
 render(512).write_to_png(OUT + '/neon-512.png')
 imgs=[]
 for S in (16,24,32,48,64,128,256):
-    render(S).write_to_png(fOUT + '/neon-{S}.png'); imgs.append(Image.open(fOUT + '/neon-{S}.png').convert('RGBA'))
-imgs[-1].save(OUT + '/neon.ico', sizes=[(i.width,i.height) for i in imgs], append_images=imgs[:-1])
+    render(S).write_to_png(f'{OUT}/neon-{S}.png'); imgs.append(Image.open(f'{OUT}/neon-{S}.png').convert('RGBA'))
+imgs[-1].save(f'{OUT}/neon.ico', sizes=[(i.width,i.height) for i in imgs], append_images=imgs[:-1])
