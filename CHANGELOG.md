@@ -5,7 +5,7 @@
 - **Chave claro/escuro** na barra de cima, ao lado da engrenagem: um clique troca o tema, sem pedir o PIN.
 - A caixa de pesquisa da tela inicial não fica mais espremida quando há muitos sites.
 
-**Varredura completa do código** — tudo abaixo foi reproduzido e corrigido:
+**Varredura completa do código** — falhas encontradas e corrigidas:
 
 *Seus dados*
 - Cofre: queda de energia, arquivo em uso ou disco cheio na hora de abrir ou fechar não apagam mais os logins.
