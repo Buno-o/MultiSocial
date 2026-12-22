@@ -51,7 +51,7 @@ const TAB_H = 40;   // altura da barra de abas
 const FIND_H = 40;  // altura da barra de busca
 
 const THEMES = {
-  dark:  { bar: '#14161d', symbol: '#e8e8ee', bg: '#0e1016' },
+  dark:  { bar: '#06080b', symbol: '#e8ecef', bg: '#030406' },
   light: { bar: '#e9ecf2', symbol: '#1d2230', bg: '#f5f6fa' }
 };
 
@@ -784,12 +784,44 @@ function relaunchApp() {
   try { app.relaunch(exe !== process.execPath ? { execPath: exe, args: [] } : undefined); }
   catch { app.relaunch(); }
 }
+// Ícone usado pela barra de tarefas e pelos atalhos. O Windows guarda o desenho do ícone em cache
+// pelo CAMINHO do arquivo: como o MultiSocial.exe fica sempre no mesmo lugar, depois de trocar o
+// ícone ele continuava mostrando o antigo, mesmo desafixando. Por isso o ícone vai para um arquivo
+// com nome próprio de cada desenho (icone-<código>.ico): desenho novo = caminho novo = sem cache.
+let iconFileCache = '';
+function shellIcon() {
+  if (process.platform !== 'win32' || !FAST_DIR) return launchTarget();
+  if (iconFileCache && fs.existsSync(iconFileCache)) return iconFileCache;
+  try {
+    const data = fs.readFileSync(ICON);
+    const code = crypto.createHash('sha256').update(data).digest('hex').slice(0, 10);
+    const file = path.join(path.dirname(FAST_DIR), `icone-${code}.ico`);
+    let ok = false;
+    try { ok = fs.statSync(file).size === data.length; } catch {}
+    if (!ok) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, data); }
+    iconFileCache = file;
+    return file;
+  } catch (e) { log('ícone dos atalhos falhou', String(e && e.message || e)); return launchTarget(); }
+}
+// Avisa o Windows para redesenhar os ícones (uma vez a cada ícone novo)
+function refreshShellIcons(icon) {
+  if (store.get('shellIcon') === icon) return;
+  store.set('shellIcon', icon);
+  try {
+    const p = spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'ie4uinit.exe'), ['-show'], { detached: true, stdio: 'ignore', windowsHide: true });
+    p.on('error', (e) => log('atualizar ícones falhou', String(e)));
+    p.unref();
+    log('ícone da barra de tarefas atualizado', icon);
+  } catch (e) { log('atualizar ícones falhou', String(e)); }
+}
+
 // Conserta ícones fixados na barra de tarefas / Menu Iniciar / Área de Trabalho do MultiSocial:
 // os quebrados (apontando para a cópia temporária ou arquivo apagado) e, no portátil, os que
 // apontam para o .exe portátil (lento) passam a apontar para a cópia rápida.
 function repairShortcuts() {
   if (process.platform !== 'win32') return;
   const exe = launchTarget();
+  const icon = shellIcon();
   const tmp = app.getPath('temp').toLowerCase();
   const portable = (store.get('portableExe') || '').toLowerCase();
   const dirs = [
@@ -809,13 +841,20 @@ function repairShortcuts() {
       const t = target.toLowerCase();
       const ours = cur.appUserModelId === 'com.buno.multisocial' || /multisocial/i.test(path.basename(target)) || /^multisocial/i.test(f);
       if (!ours) continue;
-      if (path.resolve(target || '.').toLowerCase() === path.resolve(exe).toLowerCase() && cur.appUserModelId === 'com.buno.multisocial') continue;
+      if (path.resolve(target || '.').toLowerCase() === path.resolve(exe).toLowerCase() && cur.appUserModelId === 'com.buno.multisocial') {
+        // atalho certo: só troca o desenho, se ainda for o antigo
+        if (String(cur.icon || '').toLowerCase() !== icon.toLowerCase()) {
+          try { shell.writeShortcutLink(lnk, 'update', { target: exe, icon, iconIndex: 0 }); log('ícone do atalho atualizado', lnk); }
+          catch (e) { log('não consegui trocar o ícone do atalho', lnk, String(e)); }
+        }
+        continue;
+      }
       const broken = !target || !fs.existsSync(target) || t.startsWith(tmp);
       const portableSlow = isPortableMode && (t === portable || (FAST_DIR && t.startsWith(FAST_DIR.toLowerCase())));
       if (!broken && !portableSlow) continue; // outra instalação válida: não mexe
       try {
         shell.writeShortcutLink(lnk, 'replace', {
-          target: exe, args: '', cwd: path.dirname(exe), icon: exe, iconIndex: 0,
+          target: exe, args: '', cwd: path.dirname(exe), icon, iconIndex: 0,
           appUserModelId: 'com.buno.multisocial', description: 'MultiSocial'
         });
         log('atalho ajustado', lnk, 'antes:', target, 'agora:', exe);
@@ -829,10 +868,11 @@ function repairShortcuts() {
 function applyTaskbarIdentity() {
   if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
   const exe = launchTarget();
+  const icon = shellIcon();
   try {
     win.setAppDetails({
       appId: 'com.buno.multisocial',
-      appIconPath: exe,
+      appIconPath: icon,
       appIconIndex: 0,
       relaunchCommand: `"${exe}"`,
       relaunchDisplayName: 'MultiSocial'
@@ -842,13 +882,14 @@ function applyTaskbarIdentity() {
   if (isPortableMode) {
     try {
       const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'MultiSocial.lnk');
-      const opts = { target: exe, args: '', cwd: path.dirname(exe), appUserModelId: 'com.buno.multisocial', icon: exe, iconIndex: 0, description: 'MultiSocial' };
+      const opts = { target: exe, args: '', cwd: path.dirname(exe), appUserModelId: 'com.buno.multisocial', icon, iconIndex: 0, description: 'MultiSocial' };
       let same = false;
       try { const cur = shell.readShortcutLink(lnk); same = cur.target === exe && cur.appUserModelId === 'com.buno.multisocial'; } catch {}
       if (!same) shell.writeShortcutLink(lnk, fs.existsSync(lnk) ? 'replace' : 'create', opts);
     } catch (e) { log('atalho do Menu Iniciar falhou', String(e)); }
   }
   repairShortcuts();
+  refreshShellIcons(icon);
 }
 
 // Bloqueado: o foco do teclado vai direto para o campo do PIN (é só digitar e dar Enter)
@@ -3060,7 +3101,7 @@ const backup = require('./backup');
 const RESTORE_DIR = path.join(app.getPath('userData'), 'Restaurar');
 const RESTORE_COOKIES = path.join(app.getPath('userData'), 'restaurar-cookies.dat');
 // configurações que são deste PC e não vêm do backup
-const LOCAL_KEYS = ['pinHash', 'pinSalt', 'pinN', 'pinFailCount', 'vault', 'portableExe', 'windowBounds', 'maximized', 'pendingWipe', 'downloadDir'];
+const LOCAL_KEYS = ['shellIcon', 'pinHash', 'pinSalt', 'pinN', 'pinFailCount', 'vault', 'portableExe', 'windowBounds', 'maximized', 'pendingWipe', 'downloadDir'];
 let backupBusy = false;
 
 async function exportBackup(password) {

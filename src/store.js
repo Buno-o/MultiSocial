@@ -26,6 +26,7 @@ const DEFAULTS = {
   micDriverProcessing: true,  // usa a redução de ruído do driver/Windows (desliga captura RAW do Chromium)
   externalLinks: true,        // links para outros sites abrem no navegador padrão
   linksInApp: {},             // { serviceId: false } = links desse site sempre no navegador padrão
+  shellIcon: '',              // último ícone aplicado na barra de tarefas/atalhos
   pinFailCount: 0,             // PINs errados seguidos (não zera ao fechar/reiniciar)
   wipeAfterFails: true,       // apagar tudo com 15 PINs errados seguidos
   disguiseOn: true,           // modo disfarce (atalho troca a tela por uma planilha/imagem)

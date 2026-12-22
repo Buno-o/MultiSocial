@@ -319,7 +319,7 @@ window.addEventListener('message', (e) => {
 // ---------------------------------------------------------------------------
 (() => {
   if (!flags.mediaBar) return;
-  const ACCENT = '#6c7cff';
+  const ACCENT = '#2ee6c5';
   const H = 36;               // altura da barra
   let host = null;
   let bar = null;

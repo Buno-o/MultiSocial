@@ -1,3 +1,9 @@
+## Novidades da v1.13.1 — visual preto e ícone na barra de tarefas
+
+- **Ícone da barra de tarefas**: o Windows continuava mostrando o ícone antigo, mesmo desafixando e fixando de novo, porque guarda o desenho em cache. Agora o app usa um arquivo de ícone próprio para cada desenho e corrige sozinho os atalhos e o ícone fixado.
+- **Visual novo, bem preto**, com destaques no verde neon do ícone (abas, botões, tela de bloqueio, configurações e barra de mídia). O tema claro continua, com o verde combinando.
+- A caixa de pesquisa da tela inicial não fica mais espremida quando há muitos sites.
+
 ## Novidades da v1.13.0 — ícone novo e notificações sem texto
 
 - **Esconder o texto das notificações** (Configurações → Notificações): ligado, mostra só quem enviou e "Nova notificação"; desligado, mostra o texto da mensagem. Vale na hora para todas as redes. Vem desligado.
