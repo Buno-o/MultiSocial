@@ -686,8 +686,9 @@ $('#adblock-update').onclick = async () => {
   const b = $('#adblock-update');
   b.disabled = true;
   $('#adblock-status').textContent = 'Atualizando as listas…';
-  const r = await ms.invoke('ui:adblock-update').catch(() => null);
+  const r = await ms.invoke('ui:adblock-update').catch(() => undefined);
   b.disabled = false;
+  if (r === null) { $('#adblock-status').textContent = 'Confirme o PIN e clique de novo.'; return; }
   if (!r || !r.ok) $('#adblock-status').textContent = 'Não foi possível atualizar agora (sem internet?). As listas anteriores continuam valendo.';
   else $('#adblock-status').textContent = `${r.lists} de ${r.total} listas carregadas · atualizadas ${new Date(r.at).toLocaleString('pt-BR')}.`;
 };
@@ -724,6 +725,7 @@ function backupModal(mode) {
     err.textContent = '';
     const r = await ms.invoke(exp ? 'ui:backup-export' : 'ui:backup-import', f.pw.value).catch(() => ({ ok: false, error: 'Erro inesperado.' }));
     btn.disabled = false;
+    if (r === null) { err.textContent = 'Confirme o PIN e clique de novo.'; return; }
     if (!r || r.canceled) return;
     if (!r.ok) { err.textContent = r.error || 'Não foi possível concluir.'; return; }
     back.remove();

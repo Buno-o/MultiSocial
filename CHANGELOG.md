@@ -1,9 +1,15 @@
+## Novidades da v1.12.0 — Spotify e streaming
+
+- **Streaming de música e vídeo**: Spotify, YouTube Music, Deezer, Netflix, Prime Video, HBO Max, Disney+, Globoplay, Paramount+, Crunchyroll e Apple TV. Continuam tocando com o app minimizado.
+- O app agora usa o Electron da castLabs, que traz o módulo de proteção de vídeo (Widevine) exigido pelos streamings pagos. Ele é baixado sozinho na primeira abertura (precisa de internet).
+- Correções: trocar o PIN agora tem o mesmo limite de tentativas do desbloqueio; "Criar backup" e "Atualizar listas" avisam quando é preciso confirmar o PIN; "Links no app" também vale com a opção de links externos desligada.
+
 ## Novidades da v1.11.0 — PIN obrigatório, backup, bloqueador de anúncios e menos processador
 
 - **PIN obrigatório**: na primeira abertura o app pede para criar um PIN (anote e guarde!). Ele protege as Configurações, o backup, "Sair da conta" e excluir sites. O app **não** se bloqueia sozinho, a não ser que você ative isso nas Configurações. Esqueceu o PIN? "Esqueci o PIN" ou a lixeira da tela de bloqueio apagam tudo e o app começa do zero.
 - **Backup** (Configurações → Backup): salva num arquivo protegido por senha os logins de todas as redes, os dados dos sites (como as conversas do WhatsApp Web) e as configurações. Serve para outro computador ou depois de formatar. A maioria das redes volta logada direto; algumas (Google, Instagram) podem pedir para confirmar que é você.
-- **Bloqueador de anúncios** (pergunta na primeira abertura): as mesmas listas do uBlock Origin, sem as de "Aborrecimentos" (que quebram funções dos sites), com exceção para links de afiliados (Awin, Lomadee, Mercado Livre, KaBuM). Dá para desligar numa rede pelo botão direito na aba ou no ícone.
-- **Links no app** (Configurações → Redes sociais): desligado numa rede, os links dela abrem sempre no navegador padrão, venham de onde vierem (ex.: link do YouTube recebido no WhatsApp).
+- **Bloqueador de anúncios** (pergunta na primeira abertura): as mesmas listas do uBlock Origin (anúncios, privacidade, malware, avisos de cookies, widgets sociais e Brasil), sem as de "Aborrecimentos" (que quebram funções dos sites), com exceção para links de afiliados (Awin, Lomadee, Mercado Livre, KaBuM). Dá para desligar numa rede pelo botão direito na aba ou no ícone.
+- **Links no app** (Configurações → Redes sociais): desligado numa rede, os links dela que chegam de outras redes abrem sempre no navegador padrão (ex.: link do YouTube recebido no WhatsApp ou no Instagram). Dentro da própria rede, a navegação continua normal.
 - **Menos processador em segundo plano**: com o app minimizado ou bloqueado, as redes que não são mensageiros são congeladas (zero processador) e o som parado das páginas é pausado. WhatsApp, Telegram, Discord, Gmail e redes marcadas como "Ativa" continuam avisando normalmente.
 - O círculo de carregamento que girava escondido atrás das páginas (gastando processador o tempo todo) foi corrigido.
 - "Uso de memória e processador" mostra quanto cada rede gasta.

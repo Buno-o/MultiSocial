@@ -1344,8 +1344,7 @@ function wireWebContents(wc, ctx) {
   });
   // link para fora da rede (mesma aba): outra rede do app -> nova aba no app; site externo -> navegador padrão
   const leaving = (e, url, isMainFrame) => {
-    if (isMainFrame === false || store.get('externalLinks') === false) return;
-    if (!/^https?:/i.test(url)) return;
+    if (isMainFrame === false || !/^https?:/i.test(url)) return;
     // "Links no app" desligado para o site de destino vale também na mesma aba, mesmo quando a
     // rede atual conhece aquele domínio (ex.: Instagram abrindo facebook.com)
     // (páginas de login, como "Entrar com o Facebook", continuam na aba para o login funcionar)
@@ -1360,6 +1359,7 @@ function wireWebContents(wc, ctx) {
         return;
       }
     }
+    if (store.get('externalLinks') === false) return;
     if (isInternal(ctx.serviceId, url)) {
       const real = unwrapLink(url);
       if (real !== url && !isInternal(ctx.serviceId, real)) { e.preventDefault(); routeLink(real, ctx.serviceId, tab ? tab.id : undefined, false, wc); }
@@ -2458,7 +2458,17 @@ function confirmPin(pin) {
 
 function setPin(current, next) {
   if (next === null && !(current && current.__internal)) return { ok: false, error: 'O PIN é obrigatório e não pode ser removido (só trocado).' };
-  if (hasPin() && !checkPin(current)) return { ok: false, error: 'PIN atual incorreto.' };
+  if (hasPin()) {
+    // mesmo limite de tentativas do desbloqueio (senão daria para adivinhar o PIN por aqui)
+    const now = Date.now();
+    if (now < pinBlockedUntil) return { ok: false, error: `Muitas tentativas. Aguarde ${Math.ceil((pinBlockedUntil - now) / 1000)}s.` };
+    if (!checkPin(current)) {
+      pinFails++;
+      if (pinFails >= 5) pinBlockedUntil = now + Math.min(300, 30 * (pinFails - 4)) * 1000;
+      return { ok: false, error: 'PIN atual incorreto.' };
+    }
+    pinFails = 0;
+  }
   if (next === null) {
     if (vaultOn()) disableVault(); // sem PIN não há cofre (os dados já estão abertos agora)
     store.set('pinHash', ''); store.set('pinSalt', ''); store.set('pinN', 0);
