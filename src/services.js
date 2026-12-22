@@ -1,6 +1,7 @@
 // Lista de redes sociais / IAs exibidas no menu inicial.
 // bg: true      = continua reproduzindo em segundo plano por padrão
 // nativeMedia: true = o site já tem barra de tempo e volume (a barra do app não aparece no modo automático)
+// stream: true  = streaming (vídeo/música com DRM Widevine; precisa do Electron da castLabs com assinatura VMP)
 // alive: true   = nunca é suspensa para economizar RAM (mensageiros: precisam das notificações)
 // domains       = domínios que pertencem à rede (links para outros domínios abrem no navegador padrão)
 // color: [cor1, cor2] gradiente usado no ícone quando a logo não carrega.
@@ -25,6 +26,19 @@ module.exports = [
   { id: 'tumblr',    name: 'Tumblr',    url: 'https://www.tumblr.com/',          color: ['#36465D', '#1F2A38'], glyph: 't', domains: ['tumblr.com'] },
   { id: 'kwai',      name: 'Kwai',      url: 'https://www.kwai.com/',            color: ['#FF8A00', '#FF5000'], glyph: 'K', domains: ['kwai.com'] },
   { id: 'kick',      name: 'Kick',      url: 'https://kick.com/',                color: ['#53FC18', '#2FB800'], glyph: 'K', dark: true, bg: true, nativeMedia: true, domains: ['kick.com'] },
+
+  // ----- Streaming de música e vídeo (tocam no app; continuam tocando em segundo plano) -----
+  { id: 'spotify',     name: 'Spotify',       url: 'https://open.spotify.com/',          color: ['#1ED760', '#169C46'], glyph: 'Sp', stream: true, bg: true, nativeMedia: true, domains: ['spotify.com', 'scdn.co', 'spotifycdn.com', 'spotify.link'] },
+  { id: 'youtubemusic', name: 'YouTube Music', url: 'https://music.youtube.com/',        color: ['#FF0000', '#B00000'], glyph: 'YM', stream: true, bg: true, nativeMedia: true, domains: ['music.youtube.com'] },
+  { id: 'deezer',      name: 'Deezer',        url: 'https://www.deezer.com/br/',         color: ['#A238FF', '#6B1FBF'], glyph: 'Dz', stream: true, bg: true, nativeMedia: true, domains: ['deezer.com', 'dzcdn.net', 'deezer.page.link'] },
+  { id: 'netflix',     name: 'Netflix',       url: 'https://www.netflix.com/browse',     color: ['#E50914', '#8E060C'], glyph: 'N', stream: true, bg: true, nativeMedia: true, domains: ['netflix.com', 'nflxvideo.net', 'nflximg.net', 'nflxext.com'] },
+  { id: 'primevideo',  name: 'Prime Video',   url: 'https://www.primevideo.com/',        color: ['#1A98FF', '#0F5FA8'], glyph: 'PV', stream: true, bg: true, nativeMedia: true, domains: ['primevideo.com', 'aiv-cdn.net'] },
+  { id: 'hbomax',      name: 'HBO Max',       url: 'https://play.hbomax.com/',           color: ['#2B2BD6', '#11117A'], glyph: 'HB', stream: true, bg: true, nativeMedia: true, domains: ['hbomax.com', 'max.com'] },
+  { id: 'disneyplus',  name: 'Disney+',       url: 'https://www.disneyplus.com/',        color: ['#113CCF', '#0A1F6E'], glyph: 'D+', stream: true, bg: true, nativeMedia: true, domains: ['disneyplus.com', 'bamgrid.com', 'starplus.com'] },
+  { id: 'globoplay',   name: 'Globoplay',     url: 'https://globoplay.globo.com/',       color: ['#FB0234', '#B5001F'], glyph: 'Gp', stream: true, bg: true, nativeMedia: true, domains: ['globoplay.globo.com'] },
+  { id: 'paramount',   name: 'Paramount+',    url: 'https://www.paramountplus.com/br/',  color: ['#0064FF', '#003B99'], glyph: 'P+', stream: true, bg: true, nativeMedia: true, domains: ['paramountplus.com'] },
+  { id: 'crunchyroll', name: 'Crunchyroll',   url: 'https://www.crunchyroll.com/pt-br/', color: ['#F47521', '#C2560E'], glyph: 'Cr', stream: true, bg: true, nativeMedia: true, domains: ['crunchyroll.com'] },
+  { id: 'appletv',     name: 'Apple TV',      url: 'https://tv.apple.com/br',            color: ['#3a3a3a', '#000000'], glyph: 'tv', stream: true, bg: true, nativeMedia: true, domains: ['tv.apple.com'] },
 
   // ----- IAs (abre direto na conversa) -----
   { id: 'chatgpt',    name: 'ChatGPT',    url: 'https://chatgpt.com/',                color: ['#10A37F', '#0B7A5F'], glyph: 'G', ai: true, domains: ['chatgpt.com', 'openai.com'] },

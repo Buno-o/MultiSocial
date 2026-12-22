@@ -149,11 +149,14 @@ function baseDomain(host) {
 }
 // páginas de login de terceiros que precisam continuar dentro do app
 const AUTH_HOSTS = ['accounts.google.com', 'accounts.youtube.com', 'appleid.apple.com', 'login.live.com',
-  'login.microsoftonline.com', 'account.live.com', 'auth.openai.com', 'challenges.cloudflare.com'];
+  'login.microsoftonline.com', 'account.live.com', 'auth.openai.com', 'challenges.cloudflare.com',
+  'accounts.spotify.com', 'login.globo.com', 'idmsa.apple.com', 'auth.hbomax.com', 'auth.max.com'];
 const AUTH_PATHS = [['facebook.com', '/dialog/'], ['facebook.com', '/login'], ['x.com', '/i/oauth2'], ['twitter.com', '/i/oauth2'],
   ['discord.com', '/oauth2'], ['google.com', '/signin'], ['google.com', '/o/oauth2'],
   // GitHub só nas páginas de login (antes qualquer link do github.com abria dentro do app)
-  ['github.com', '/login'], ['github.com', '/session'], ['github.com', '/sessions/']];
+  ['github.com', '/login'], ['github.com', '/session'], ['github.com', '/sessions/'],
+  // login da Amazon (Prime Video)
+  ['amazon.com', '/ap/'], ['amazon.com.br', '/ap/']];
 function serviceDomains(serviceId) {
   const svc = getService(serviceId);
   if (!svc) return [];
@@ -189,7 +192,8 @@ function unwrapLink(url) {
   return url;
 }
 // Domínios "largos" usados por vários serviços: só contam pelo endereço exato (ex.: mail.google.com, gemini.google.com)
-const SHARED_BASES = new Set(['google.com', 'microsoft.com', 'live.com', 'bing.com']);
+// domínios usados por mais de um serviço: só o endereço exato conta (ex.: tv.apple.com x apple.com)
+const SHARED_BASES = new Set(['google.com', 'microsoft.com', 'live.com', 'bing.com', 'globo.com', 'apple.com', 'amazon.com', 'amazon.com.br']);
 // Qual rede cadastrada no app é dona deste link? (null = site externo)
 function ownerOf(url, fromServiceId) {
   let u;
@@ -3125,6 +3129,14 @@ app.on('before-quit', () => { quitting = true; saveTabs(); store.saveNow(); seal
 app.on('window-all-closed', () => { if (quitting) app.quit(); });
 
 app.whenReady().then(async () => {
+  // Electron da castLabs: baixa/atualiza o módulo Widevine (DRM do streaming) em segundo plano
+  try {
+    const { components } = require('electron');
+    if (components && components.whenReady) {
+      components.whenReady().then(() => log('widevine pronto', JSON.stringify(components.status())))
+        .catch((e) => log('widevine indisponível', String(e && e.message || e)));
+    }
+  } catch {}
   store.finishLoad(safeStorage);
   // quem ainda não tem PIN nunca usou o bloqueio: com o PIN obrigatório, o bloqueio ao abrir começa desligado
   if (!hasPin()) store.set('lockOnStart', false);
