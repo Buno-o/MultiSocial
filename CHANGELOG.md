@@ -1,7 +1,8 @@
-## Novidades da v1.12.0 — Spotify e streaming
+## Novidades da v1.12.0 — novos sites, modo disfarce e proteção do PIN
 
-- **Streaming de música e vídeo**: Spotify, YouTube Music, Deezer, Netflix, Prime Video, HBO Max, Disney+, Globoplay, Paramount+, Crunchyroll e Apple TV. Continuam tocando com o app minimizado.
-- O app agora usa o Electron da castLabs, que traz o módulo de proteção de vídeo (Widevine) exigido pelos streamings pagos. Ele é baixado sozinho na primeira abertura (precisa de internet).
+- **Novos sites**: Outlook, Messenger, Google Drive, SoundCloud, YouTube Music, Deezer, Steam, Mercado Livre, Shopee, AliExpress, Amazon e KaBuM!.
+- **Modo disfarce**: um atalho (Ctrl+Shift+H, dá para trocar) troca a janela inteira por uma planilha (ou uma imagem sua), silencia as redes e esconde as notificações. O mesmo atalho volta. Funciona em qualquer tela do app, até bloqueado. Configurações → Modo disfarce.
+- **Apagar tudo após 15 PINs errados seguidos**: a tela do PIN mostra o contador ("Tentativas erradas: 3 de 15"). O contador continua mesmo fechando o app ou reiniciando o PC e só zera com o PIN certo. Dá para desligar nas Configurações.
 - Correções: trocar o PIN agora tem o mesmo limite de tentativas do desbloqueio; "Criar backup" e "Atualizar listas" avisam quando é preciso confirmar o PIN; "Links no app" também vale com a opção de links externos desligada.
 
 ## Novidades da v1.11.0 — PIN obrigatório, backup, bloqueador de anúncios e menos processador

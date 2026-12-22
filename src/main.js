@@ -150,12 +150,12 @@ function baseDomain(host) {
 // páginas de login de terceiros que precisam continuar dentro do app
 const AUTH_HOSTS = ['accounts.google.com', 'accounts.youtube.com', 'appleid.apple.com', 'login.live.com',
   'login.microsoftonline.com', 'account.live.com', 'auth.openai.com', 'challenges.cloudflare.com',
-  'accounts.spotify.com', 'login.globo.com', 'idmsa.apple.com', 'auth.hbomax.com', 'auth.max.com'];
+  'login.globo.com', 'idmsa.apple.com'];
 const AUTH_PATHS = [['facebook.com', '/dialog/'], ['facebook.com', '/login'], ['x.com', '/i/oauth2'], ['twitter.com', '/i/oauth2'],
   ['discord.com', '/oauth2'], ['google.com', '/signin'], ['google.com', '/o/oauth2'],
   // GitHub só nas páginas de login (antes qualquer link do github.com abria dentro do app)
   ['github.com', '/login'], ['github.com', '/session'], ['github.com', '/sessions/'],
-  // login da Amazon (Prime Video)
+  // login da Amazon
   ['amazon.com', '/ap/'], ['amazon.com.br', '/ap/']];
 function serviceDomains(serviceId) {
   const svc = getService(serviceId);
@@ -193,7 +193,7 @@ function unwrapLink(url) {
 }
 // Domínios "largos" usados por vários serviços: só contam pelo endereço exato (ex.: mail.google.com, gemini.google.com)
 // domínios usados por mais de um serviço: só o endereço exato conta (ex.: tv.apple.com x apple.com)
-const SHARED_BASES = new Set(['google.com', 'microsoft.com', 'live.com', 'bing.com', 'globo.com', 'apple.com', 'amazon.com', 'amazon.com.br']);
+const SHARED_BASES = new Set(['google.com', 'microsoft.com', 'live.com', 'bing.com', 'globo.com', 'apple.com', 'amazon.com']);
 // Qual rede cadastrada no app é dona deste link? (null = site externo)
 function ownerOf(url, fromServiceId) {
   let u;
@@ -435,7 +435,7 @@ function setupSession(ses, serviceId) {
     ses.webRequest.onBeforeSendHeaders({ urls: ['https://accounts.google.com/*'] }, (d, cb) =>
       cb({ requestHeaders: stripClientHints(d.requestHeaders, FF_UA) }));
   }
-  const notifAllowed = () => !!store.get('notifications') && !(locked && store.get('hideNotifWhenLocked'));
+  const notifAllowed = () => !!store.get('notifications') && !disguised && !(locked && store.get('hideNotifWhenLocked'));
   ses.setPermissionRequestHandler((_wc, perm, cb, details) => {
     if (perm === 'notifications') return cb(notifAllowed());
     if (ALLOWED_PERMS.has(perm)) return cb(true);
@@ -885,7 +885,7 @@ function layout() {
   const top = fullscreenTab ? 0 : TAB_H + (findOpen ? FIND_H : 0);
   for (const t of tabs) {
     if (!t.view) continue;
-    if (t.id === activeId && !locked) {
+    if (t.id === activeId && !locked && !disguised) {
       const mob = isMobile(t.serviceId) && !fullscreenTab;
       const vw = mob ? Math.min(w, 430) : w;
       const bounds = { x: Math.floor((w - vw) / 2), y: top, width: vw, height: Math.max(0, h - top) };
@@ -1515,6 +1515,9 @@ function setZoom(wc, delta, serviceId, reset) {
 function handleShortcut(input, ctx = null) {
   if (input.type !== 'keyDown') return false;
   const ctrl = input.control || input.meta;
+  // modo disfarce: vale em qualquer lugar do app, inclusive bloqueado
+  if (store.get('disguiseOn') !== false && matchKey(input, store.get('disguiseKey') || 'ctrl+shift+h')) { setDisguise(!disguised); return true; }
+  if (disguised) return true; // disfarçado: o teclado não mexe em nada por trás
   if (locked) {
     // bloqueado: só deixa digitar o PIN na tela de bloqueio
     if (ctx) return true;
@@ -2374,17 +2377,39 @@ function lockApp() {
   idleChanged();
   log('app bloqueado');
 }
+// ---- PINs errados seguidos: contador que sobrevive a fechar o app e reiniciar o PC.
+// Com 15 erros seguidos (opção ligada por padrão) o app apaga tudo e volta como recém-instalado.
+const PIN_WIPE_LIMIT = 15;
+function pinFailed() {
+  const now = Date.now();
+  pinFails++;
+  if (pinFails >= 5) pinBlockedUntil = now + Math.min(300, 30 * (pinFails - 4)) * 1000;
+  const n = (Number(store.get('pinFailCount')) || 0) + 1;
+  store.set('pinFailCount', n);
+  store.saveNow();
+  log('PIN errado', n, 'seguidos');
+  send('pin:fails', n);
+  if (store.get('wipeAfterFails') !== false && n >= PIN_WIPE_LIMIT) {
+    log(`${PIN_WIPE_LIMIT} PINs errados seguidos: apagando tudo`);
+    setTimeout(() => wipeAndExit(false), 300);
+  }
+  return n;
+}
+function pinSucceeded() {
+  pinFails = 0;
+  if (Number(store.get('pinFailCount'))) { store.set('pinFailCount', 0); store.saveNow(); send('pin:fails', 0); }
+}
+
 let unlocking = false;
 async function unlockApp(pin) {
   const now = Date.now();
   if (now < pinBlockedUntil) return { ok: false, wait: Math.ceil((pinBlockedUntil - now) / 1000) };
   if (unlocking) return { ok: false, busy: true };
   if (!checkPin(pin)) {
-    pinFails++;
-    if (pinFails >= 5) { pinBlockedUntil = now + Math.min(300, 30 * (pinFails - 4)) * 1000; }
-    return { ok: false, wait: pinBlockedUntil > now ? Math.ceil((pinBlockedUntil - now) / 1000) : 0 };
+    const fails = pinFailed();
+    return { ok: false, fails, wait: pinBlockedUntil > now ? Math.ceil((pinBlockedUntil - now) / 1000) : 0 };
   }
-  pinFails = 0;
+  pinSucceeded();
   // cofre fechado: abre os dados das redes com a chave liberada pelo PIN
   if (vaultOn() && !vaultKey) {
     const key = unwrapVaultKey(pin);
@@ -2444,11 +2469,10 @@ function confirmPin(pin) {
   const now = Date.now();
   if (now < pinBlockedUntil) return { ok: false, wait: Math.ceil((pinBlockedUntil - now) / 1000) };
   if (!checkPin(pin)) {
-    pinFails++;
-    if (pinFails >= 5) pinBlockedUntil = now + Math.min(300, 30 * (pinFails - 4)) * 1000;
-    return { ok: false, wait: pinBlockedUntil > now ? Math.ceil((pinBlockedUntil - now) / 1000) : 0 };
+    const fails = pinFailed();
+    return { ok: false, fails, wait: pinBlockedUntil > now ? Math.ceil((pinBlockedUntil - now) / 1000) : 0 };
   }
-  pinFails = 0;
+  pinSucceeded();
   settingsUntil = now + SETTINGS_GRACE;
   const list = pinAskActions;
   pinAskActions = [];
@@ -2463,11 +2487,10 @@ function setPin(current, next) {
     const now = Date.now();
     if (now < pinBlockedUntil) return { ok: false, error: `Muitas tentativas. Aguarde ${Math.ceil((pinBlockedUntil - now) / 1000)}s.` };
     if (!checkPin(current)) {
-      pinFails++;
-      if (pinFails >= 5) pinBlockedUntil = now + Math.min(300, 30 * (pinFails - 4)) * 1000;
-      return { ok: false, error: 'PIN atual incorreto.' };
+      const fails = pinFailed();
+      return { ok: false, fails, error: 'PIN atual incorreto.' };
     }
-    pinFails = 0;
+    pinSucceeded();
   }
   if (next === null) {
     if (vaultOn()) disableVault(); // sem PIN não há cofre (os dados já estão abertos agora)
@@ -2678,6 +2701,9 @@ function publicConfig() {
   delete c.pinN;
   delete c.vault;
   c.vaultOn = vaultOn();
+  c.pinFailCount = Number(store.get('pinFailCount')) || 0;
+  c.pinFailLimit = PIN_WIPE_LIMIT;
+  c.disguiseImage = !!store.get('disguiseImage');
   c.adblockStatus = adblockStarted ? adblock.status() : null;
   c.configEncrypted = store.encrypted();
   c.hasPin = hasPin();
@@ -2714,10 +2740,12 @@ async function setConfig(key, value, fromUi) {
   }
   const allowed = ['confirmClose', 'restoreTabs', 'startWithWindows', 'startMinimized', 'notifications', 'flashTaskbar',
     'askDownload', 'hidden', 'dock', 'theme', 'iconSize', 'hwAccel', 'autoUpdateCheck', 'disablePasskeys', 'bgPlay',
-    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'spellLang', 'bgFreeze', 'audioSaver', 'linksInApp', 'adblock'];
+    'order', 'mediaBar', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'alive', 'lockOnStart', 'lockOnHide', 'autoLockMinutes', 'hideNotifWhenLocked', 'spellLang', 'bgFreeze', 'audioSaver', 'linksInApp', 'adblock', 'wipeAfterFails', 'disguiseOn', 'disguiseKey'];
   if (!allowed.includes(key)) return;
   if (key === 'spellLang' && !['pt', 'pt-en', 'off'].includes(value)) return;
   if (key === 'adblock' && typeof value !== 'boolean') return;
+  if ((key === 'wipeAfterFails' || key === 'disguiseOn') && typeof value !== 'boolean') return;
+  if (key === 'disguiseKey' && !DISGUISE_KEYS.includes(value)) return;
   if (key === 'linksInApp') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return;
     // guarda só "desligado" para redes que existem
@@ -2746,9 +2774,9 @@ async function setConfig(key, value, fromUi) {
 // ---------------------------------------------------------------------------
 function registerIpc() {
   // Bloqueado: a interface só pode desbloquear e abrir o navegador padrão
-  const LOCK_ALLOWED = new Set(['ui:init', 'ui:unlock', 'ui:open-browser', 'ui:activity', 'ui:icon-chosen', 'ui:lock', 'ui:reset-all']);
+  const LOCK_ALLOWED = new Set(['ui:init', 'ui:unlock', 'ui:open-browser', 'ui:activity', 'ui:icon-chosen', 'ui:lock', 'ui:reset-all', 'ui:disguise-off']);
   const SETTINGS_CH = new Set(['ui:clear-all', 'ui:uninstall', 'ui:vault', 'ui:reset-perms', 'ui:open-logs', 'ui:pick-download-dir',
-    'ui:add-custom', 'ui:logout', 'ui:backup-export', 'ui:backup-import', 'ui:adblock-update']);
+    'ui:add-custom', 'ui:logout', 'ui:backup-export', 'ui:backup-import', 'ui:adblock-update', 'ui:disguise-image']);
   const _on = ipcMain.on.bind(ipcMain);
   const _handle = ipcMain.handle.bind(ipcMain);
   // Segurança: mensagens "ui:" só valem vindas da interface do app (index.html local);
@@ -2829,6 +2857,9 @@ function registerIpcInner() {
     return setPin(current, next);
   });
   ipcMain.handle('ui:pin-confirm', (_e, pin) => confirmPin(pin));
+  ipcMain.handle('ui:disguise-image', (_e, clear) => chooseDisguiseImage(!!clear));
+  ipcMain.on('ui:disguise-off', () => setDisguise(false));
+  ipcMain.on('ui:disguise-test', () => setDisguise(true));
   // pergunta da primeira abertura (só vale enquanto ainda não foi respondida; depois, só nas Configurações)
   ipcMain.on('ui:adblock-choice', (_e, on) => {
     if (store.get('adblock') !== null && store.get('adblock') !== undefined) return;
@@ -2934,6 +2965,62 @@ async function startSessions() {
 }
 
 // ---------------------------------------------------------------------------
+// Modo disfarce: um atalho troca a janela por uma planilha (ou imagem escolhida), silencia as
+// redes e esconde as janelas soltas; o mesmo atalho volta. Para quando alguém chega perto.
+// ---------------------------------------------------------------------------
+const DISGUISE_KEYS = ['ctrl+shift+h', 'ctrl+shift+space', 'ctrl+alt+d', 'f9'];
+let disguised = false;
+const hiddenByDisguise = new Set();
+const mutedByDisguise = new Set();
+let titleBeforeDisguise = '';
+function matchKey(input, combo) {
+  const parts = String(combo).toLowerCase().split('+');
+  const key = parts.pop();
+  const k = (input.key || '').toLowerCase();
+  const want = { ctrl: parts.includes('ctrl'), shift: parts.includes('shift'), alt: parts.includes('alt') };
+  if (!!(input.control || input.meta) !== want.ctrl || !!input.shift !== want.shift || !!input.alt !== want.alt) return false;
+  if (key === 'space') return k === ' ' || input.code === 'Space';
+  return k === key || (key.length === 1 && input.code === 'Key' + key.toUpperCase());
+}
+function setDisguise(on) {
+  if (!win || win.isDestroyed() || disguised === on) return;
+  disguised = on;
+  if (on) {
+    titleBeforeDisguise = win.getTitle();
+    win.setTitle('Pasta1');
+    for (const w of BrowserWindow.getAllWindows()) if (w !== win && w.isVisible()) { hiddenByDisguise.add(w); w.hide(); }
+    for (const t of tabs) {
+      const wc = t.view && t.view.webContents;
+      if (wc && !wc.isDestroyed() && !wc.isAudioMuted()) { wc.setAudioMuted(true); mutedByDisguise.add(wc); }
+    }
+    send('disguise', { on: true, image: store.get('disguiseImage') || '' });
+  } else {
+    win.setTitle(titleBeforeDisguise || 'MultiSocial');
+    for (const w of hiddenByDisguise) if (!w.isDestroyed() && !locked) w.show();
+    hiddenByDisguise.clear();
+    for (const wc of mutedByDisguise) if (!wc.isDestroyed()) wc.setAudioMuted(false);
+    mutedByDisguise.clear();
+    send('disguise', { on: false });
+  }
+  layout();
+  log(on ? 'modo disfarce ligado' : 'modo disfarce desligado');
+}
+async function chooseDisguiseImage(clear) {
+  if (clear) { store.set('disguiseImage', ''); sendConfig(); return { ok: true }; }
+  const r = await dialog.showOpenDialog(win, { title: 'Imagem do modo disfarce', properties: ['openFile'],
+    filters: [{ name: 'Imagens', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] });
+  if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
+  const file = r.filePaths[0];
+  const st = fs.statSync(file);
+  if (st.size > 8 * 1024 * 1024) return { ok: false, error: 'Imagem muito grande (máximo 8 MB).' };
+  const ext = path.extname(file).slice(1).toLowerCase();
+  const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+  store.set('disguiseImage', `data:${mime};base64,${fs.readFileSync(file).toString('base64')}`);
+  sendConfig();
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
 // Bloqueador de anúncios (listas do uBlock, sem "Aborrecimentos", exceções de afiliados)
 // ---------------------------------------------------------------------------
 const adblock = require('./adblock');
@@ -2967,7 +3054,7 @@ const backup = require('./backup');
 const RESTORE_DIR = path.join(app.getPath('userData'), 'Restaurar');
 const RESTORE_COOKIES = path.join(app.getPath('userData'), 'restaurar-cookies.dat');
 // configurações que são deste PC e não vêm do backup
-const LOCAL_KEYS = ['pinHash', 'pinSalt', 'pinN', 'vault', 'portableExe', 'windowBounds', 'maximized', 'pendingWipe', 'downloadDir'];
+const LOCAL_KEYS = ['pinHash', 'pinSalt', 'pinN', 'pinFailCount', 'vault', 'portableExe', 'windowBounds', 'maximized', 'pendingWipe', 'downloadDir'];
 let backupBusy = false;
 
 async function exportBackup(password) {
@@ -3139,15 +3226,8 @@ app.on('before-quit', () => { quitting = true; saveTabs(); store.saveNow(); seal
 app.on('window-all-closed', () => { if (quitting) app.quit(); });
 
 app.whenReady().then(async () => {
-  // Electron da castLabs: baixa/atualiza o módulo Widevine (DRM do streaming) em segundo plano
-  try {
-    const { components } = require('electron');
-    if (components && components.whenReady) {
-      components.whenReady().then(() => log('widevine pronto', JSON.stringify(components.status())))
-        .catch((e) => log('widevine indisponível', String(e && e.message || e)));
-    }
-  } catch {}
   store.finishLoad(safeStorage);
+  pinFails = Number(store.get('pinFailCount')) || 0; // a espera entre tentativas também continua depois de reabrir
   // quem ainda não tem PIN nunca usou o bloqueio: com o PIN obrigatório, o bloqueio ao abrir começa desligado
   if (!hasPin()) store.set('lockOnStart', false);
   startLog(safeStorage);

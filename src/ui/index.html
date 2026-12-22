@@ -140,6 +140,7 @@
         <h2>Bloqueio por PIN</h2>
         <div class="row"><span><b>PIN de acesso</b><small id="pin-status">Nenhum PIN definido.</small></span><span class="btns"><button class="btn primary" id="pin-set">Alterar PIN</button></span></div>
         <div class="row"><span><b>Cofre (criptografar dados das redes)</b><small id="vault-status">Com o app fechado, os logins e conversas guardadas ficam criptografados com o seu PIN. Abrir e fechar o app demora alguns segundos a mais. Com o cofre, o app sempre pede o PIN ao abrir. Se esquecer o PIN, os dados não podem ser recuperados (só começar do zero pela lixeira da tela de bloqueio).</small></span><button class="btn" id="vault-btn">Ativar</button></div>
+        <label class="row"><span><b>Apagar tudo após 15 PINs errados seguidos</b><small>Protege contra quem tenta adivinhar o PIN. O contador continua mesmo fechando o app ou reiniciando o PC, e só zera com o PIN certo.</small></span><input type="checkbox" class="switch" id="set-wipeAfterFails"></label>
         <label class="row"><span><b>Bloquear ao abrir o app</b></span><input type="checkbox" class="switch" id="set-lockOnStart"></label>
         <label class="row"><span><b>Bloquear ao minimizar</b></span><input type="checkbox" class="switch" id="set-lockOnHide"></label>
         <label class="row"><span><b>Esconder notificações com o app bloqueado</b><small>Enquanto o app estiver bloqueado, as redes não mostram notificações (que exibiriam o conteúdo das mensagens).</small></span><input type="checkbox" class="switch" id="set-hideNotifWhenLocked"></label>
@@ -208,6 +209,20 @@
       </section>
 
       <section>
+        <h2>Modo disfarce</h2>
+        <label class="row"><span><b>Ativar modo disfarce</b><small>Um atalho troca a janela inteira por uma planilha (ou uma imagem sua), silencia as redes e esconde as notificações. O mesmo atalho volta. Funciona em qualquer tela do app, até bloqueado.</small></span><input type="checkbox" class="switch" id="set-disguiseOn"></label>
+        <label class="row"><span><b>Atalho</b></span>
+          <select id="set-disguiseKey">
+            <option value="ctrl+shift+h">Ctrl + Shift + H</option>
+            <option value="ctrl+shift+space">Ctrl + Shift + Espaço</option>
+            <option value="ctrl+alt+d">Ctrl + Alt + D</option>
+            <option value="f9">F9</option>
+          </select>
+        </label>
+        <div class="row"><span><b>Tela do disfarce</b><small id="disguise-img-status">Planilha padrão.</small></span><span class="btns"><button class="btn" id="disguise-img">Escolher imagem…</button><button class="btn" id="disguise-img-clear">Usar planilha</button><button class="btn" id="disguise-test">Testar</button></span></div>
+      </section>
+
+      <section>
         <h2>Bloqueador de anúncios</h2>
         <label class="row"><span><b>Bloquear anúncios e rastreadores</b><small>Usa as mesmas listas do uBlock Origin (anúncios, privacidade, malware, avisos de cookies, widgets sociais e a lista do Brasil), sem as listas de "Aborrecimentos", que costumam quebrar funções dos sites. Links e rastreio de afiliados (Awin, Lomadee, Mercado Livre, KaBuM) nunca são bloqueados. Para desligar só numa rede: botão direito na aba ou no ícone.</small></span><input type="checkbox" class="switch" id="set-adblock"></label>
         <div class="row"><span><b>Listas de filtros</b><small id="adblock-status">—</small></span><button class="btn" id="adblock-update">Atualizar agora</button></div>
@@ -265,6 +280,7 @@
       <p>Digite seu PIN para continuar</p>
       <form id="unlock-form"><input id="unlock-pin" aria-label="PIN" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="••••"></form>
       <small id="unlock-error"></small>
+      <small id="pin-fails" class="pin-fails"></small>
     </div>
     <button id="lock-reset" class="lock-reset" type="button" title="Esqueceu o PIN? Sair de todas as contas e começar do zero">
       <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13M9 7V4h6v3"/></svg>
@@ -273,5 +289,6 @@
   </div>
 
   <script src="app.js"></script>
+  <div id="disguise" class="hidden" aria-hidden="true"></div>
 </body>
 </html>

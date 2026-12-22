@@ -26,6 +26,11 @@ const DEFAULTS = {
   micDriverProcessing: true,  // usa a redução de ruído do driver/Windows (desliga captura RAW do Chromium)
   externalLinks: true,        // links para outros sites abrem no navegador padrão
   linksInApp: {},             // { serviceId: false } = links desse site sempre no navegador padrão
+  pinFailCount: 0,             // PINs errados seguidos (não zera ao fechar/reiniciar)
+  wipeAfterFails: true,       // apagar tudo com 15 PINs errados seguidos
+  disguiseOn: true,           // modo disfarce (atalho troca a tela por uma planilha/imagem)
+  disguiseKey: 'ctrl+shift+h',
+  disguiseImage: '',          // imagem escolhida (data URL); vazio = planilha padrão
   adblock: null,               // bloqueador de anúncios: null = ainda não perguntou
   adblockOff: {},             // { serviceId: true } = bloqueador desligado nessa rede
   bgFreeze: true,             // congela redes (não mensageiros) com o app minimizado/bloqueado

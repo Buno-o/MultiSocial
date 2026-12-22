@@ -427,7 +427,7 @@ function showAddModal() {
 
 // ------------------------------------------------------------------ Configurações
 const NUM_KEYS = new Set(['suspendMinutes', 'autoLockMinutes']);
-const SETTING_KEYS = ['adblock', 'bgFreeze', 'audioSaver', 'mediaBar', 'spellLang', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'lockOnStart', 'lockOnHide', 'hideNotifWhenLocked', 'autoLockMinutes', 'disablePasskeys', 'autoUpdateCheck', 'confirmClose', 'startWithWindows', 'startMinimized', 'restoreTabs', 'notifications', 'flashTaskbar', 'askDownload', 'theme', 'iconSize', 'hwAccel'];
+const SETTING_KEYS = ['wipeAfterFails', 'disguiseOn', 'disguiseKey', 'adblock', 'bgFreeze', 'audioSaver', 'mediaBar', 'spellLang', 'micMode', 'micDriverProcessing', 'externalLinks', 'suspendMinutes', 'lazyTabs', 'lockOnStart', 'lockOnHide', 'hideNotifWhenLocked', 'autoLockMinutes', 'disablePasskeys', 'autoUpdateCheck', 'confirmClose', 'startWithWindows', 'startMinimized', 'restoreTabs', 'notifications', 'flashTaskbar', 'askDownload', 'theme', 'iconSize', 'hwAccel'];
 function renderSettings() {
   for (const k of SETTING_KEYS) {
     const input = document.getElementById('set-' + k);
@@ -456,6 +456,8 @@ function renderSettings() {
         : `${st.lists} de ${st.total} listas carregadas · atualizadas ${new Date(st.at).toLocaleString('pt-BR')}. Atualizam sozinhas uma vez por dia.`;
     $('#adblock-update').disabled = config.adblock !== true;
   }
+  $('#disguise-img-status').textContent = config.disguiseImage ? 'Imagem escolhida por você.' : 'Planilha padrão.';
+  showPinFails(config.pinFailCount || 0);
   $('#vault-btn').textContent = config.vaultOn ? 'Desativar' : 'Ativar';
   $('#vault-btn').classList.toggle('primary', !config.vaultOn);
   $('#vault-btn').disabled = !config.hasPin;
@@ -661,6 +663,57 @@ function showPinAsk(reason) {
   });
 }
 ms.on('pin:ask', showPinAsk);
+
+// ------------------------------------------------------------------ PINs errados seguidos
+function showPinFails(n) {
+  const lim = config.pinFailLimit || 15;
+  const wipe = config.wipeAfterFails !== false;
+  const txt = !n ? '' : wipe ? `Tentativas erradas: ${n} de ${lim}${n >= lim - 5 ? ` — com ${lim} todos os dados são apagados` : ''}` : `Tentativas erradas: ${n}`;
+  for (const e of document.querySelectorAll('.pin-fails')) { e.textContent = txt; e.classList.toggle('warn', wipe && n >= lim - 5); }
+}
+ms.on('pin:fails', (n) => { config.pinFailCount = n; showPinFails(n); });
+
+// ------------------------------------------------------------------ Modo disfarce (planilha falsa)
+function buildSheet() {
+  const cols = 'ABCDEFGHIJKL'.split('');
+  const months = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+  const rnd = (a, b, s) => { const x = Math.sin(s * 9301 + 49297) * 233280; return Math.round(a + (x - Math.floor(x)) * (b - a)); };
+  const fmt = (v) => v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  let rows = '';
+  for (let r = 1; r <= 45; r++) {
+    let cells = '';
+    for (let c = 0; c < cols.length; c++) {
+      let v = '';
+      if (r === 1 && c === 0) v = '<b>Controle de custos — 2026</b>';
+      else if (r === 3) v = c === 0 ? '<b>Categoria</b>' : c <= 6 ? `<b>${months[c - 1]}</b>` : c === 7 ? '<b>Total</b>' : '';
+      else if (r >= 4 && r <= 18) {
+        const cats = ['Aluguel', 'Energia', 'Água', 'Internet', 'Telefonia', 'Material de escritório', 'Limpeza', 'Transporte', 'Alimentação', 'Manutenção', 'Software', 'Marketing', 'Seguros', 'Impostos', 'Outros'];
+        if (c === 0) v = cats[r - 4];
+        else if (c <= 6) v = fmt(rnd(120, 4800, r * 13 + c));
+        else if (c === 7) { let t = 0; for (let k = 1; k <= 6; k++) t += rnd(120, 4800, r * 13 + k); v = `<b>${fmt(t)}</b>`; }
+      } else if (r === 20 && c === 0) v = '<b>Total geral</b>';
+      cells += `<td class="${c >= 1 && c <= 7 && r >= 4 ? 'num' : ''}">${v}</td>`;
+    }
+    rows += `<tr><th>${r}</th>${cells}</tr>`;
+  }
+  return `<div class="sh-menu">${['Arquivo', 'Editar', 'Exibir', 'Inserir', 'Formatar', 'Dados', 'Ferramentas', 'Ajuda'].map((m) => `<span>${m}</span>`).join('')}</div>
+    <div class="sh-bar"><span class="sh-cell">B4</span><span class="sh-fx">fx</span><span class="sh-formula"></span></div>
+    <div class="sh-grid"><table><thead><tr><th></th>${cols.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="sh-tabs"><span class="on">Planilha1</span><span>Planilha2</span><span>Resumo</span></div>`;
+}
+ms.on('disguise', (d) => {
+  const box = $('#disguise');
+  if (!d || !d.on) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  document.querySelectorAll('.modal-back').forEach((m) => { m.dataset.disguiseHidden = '1'; m.style.display = 'none'; });
+  box.innerHTML = '';
+  if (d.image) { const img = document.createElement('img'); img.src = d.image; img.alt = ''; box.appendChild(img); box.classList.add('img'); }
+  else { box.classList.remove('img'); box.innerHTML = buildSheet(); }
+  box.classList.remove('hidden');
+});
+ms.on('disguise', (d) => { if (!d || !d.on) document.querySelectorAll('.modal-back[data-disguise-hidden]').forEach((m) => { m.style.display = ''; delete m.dataset.disguiseHidden; }); });
+$('#disguise-img').onclick = async () => { const r = await ms.invoke('ui:disguise-image', false); if (r && r.error) alert(r.error); };
+$('#disguise-img-clear').onclick = () => ms.invoke('ui:disguise-image', true);
+$('#disguise-test').onclick = () => { const k = $('#set-disguiseKey'); $('#disguise-img-status').textContent = `Aperte ${k.options[k.selectedIndex].text} para voltar.`; ms.send('ui:disguise-test'); };
 
 // Pergunta da primeira abertura: ativar o bloqueador de anúncios?
 let adAskOpen = false;

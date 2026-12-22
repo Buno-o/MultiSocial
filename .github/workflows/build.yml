@@ -21,27 +21,12 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
-    env:
-      # Conta EVS da castLabs (gratuita) para a assinatura VMP do Widevine (Netflix, Prime Video, Disney+...).
-      # Sem esses segredos o build funciona, mas o streaming com DRM não toca.
-      EVS_ACCOUNT_NAME: ${{ secrets.EVS_ACCOUNT_NAME }}
-      EVS_PASSWD: ${{ secrets.EVS_PASSWD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm install
-      - uses: actions/setup-python@v5
-        if: env.EVS_ACCOUNT_NAME != ''
-        with:
-          python-version: '3.12'
-      - name: Conta EVS (assinatura VMP do streaming)
-        if: env.EVS_ACCOUNT_NAME != ''
-        shell: bash
-        run: |
-          python -m pip install --upgrade castlabs-evs
-          python -m castlabs_evs.account reauth -A "$EVS_ACCOUNT_NAME" -P "$EVS_PASSWD"
       - run: npx electron-builder --win nsis portable --x64 --publish never
       - uses: actions/upload-artifact@v4
         with:

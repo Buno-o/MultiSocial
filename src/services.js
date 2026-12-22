@@ -1,7 +1,7 @@
 // Lista de redes sociais / IAs exibidas no menu inicial.
 // bg: true      = continua reproduzindo em segundo plano por padrão
 // nativeMedia: true = o site já tem barra de tempo e volume (a barra do app não aparece no modo automático)
-// stream: true  = streaming (vídeo/música com DRM Widevine; precisa do Electron da castLabs com assinatura VMP)
+// stream: true  = streaming de música (sem DRM Widevine: o Electron padrão não toca conteúdo protegido)
 // alive: true   = nunca é suspensa para economizar RAM (mensageiros: precisam das notificações)
 // domains       = domínios que pertencem à rede (links para outros domínios abrem no navegador padrão)
 // color: [cor1, cor2] gradiente usado no ícone quando a logo não carrega.
@@ -27,18 +27,23 @@ module.exports = [
   { id: 'kwai',      name: 'Kwai',      url: 'https://www.kwai.com/',            color: ['#FF8A00', '#FF5000'], glyph: 'K', domains: ['kwai.com'] },
   { id: 'kick',      name: 'Kick',      url: 'https://kick.com/',                color: ['#53FC18', '#2FB800'], glyph: 'K', dark: true, bg: true, nativeMedia: true, domains: ['kick.com'] },
 
-  // ----- Streaming de música e vídeo (tocam no app; continuam tocando em segundo plano) -----
-  { id: 'spotify',     name: 'Spotify',       url: 'https://open.spotify.com/',          color: ['#1ED760', '#169C46'], glyph: 'Sp', stream: true, bg: true, nativeMedia: true, domains: ['spotify.com', 'scdn.co', 'spotifycdn.com', 'spotify.link'] },
+  // ----- Música (continua tocando em segundo plano) -----
   { id: 'youtubemusic', name: 'YouTube Music', url: 'https://music.youtube.com/',        color: ['#FF0000', '#B00000'], glyph: 'YM', stream: true, bg: true, nativeMedia: true, domains: ['music.youtube.com'] },
   { id: 'deezer',      name: 'Deezer',        url: 'https://www.deezer.com/br/',         color: ['#A238FF', '#6B1FBF'], glyph: 'Dz', stream: true, bg: true, nativeMedia: true, domains: ['deezer.com', 'dzcdn.net', 'deezer.page.link'] },
-  { id: 'netflix',     name: 'Netflix',       url: 'https://www.netflix.com/browse',     color: ['#E50914', '#8E060C'], glyph: 'N', stream: true, bg: true, nativeMedia: true, domains: ['netflix.com', 'nflxvideo.net', 'nflximg.net', 'nflxext.com'] },
-  { id: 'primevideo',  name: 'Prime Video',   url: 'https://www.primevideo.com/',        color: ['#1A98FF', '#0F5FA8'], glyph: 'PV', stream: true, bg: true, nativeMedia: true, domains: ['primevideo.com', 'aiv-cdn.net'] },
-  { id: 'hbomax',      name: 'HBO Max',       url: 'https://play.hbomax.com/',           color: ['#2B2BD6', '#11117A'], glyph: 'HB', stream: true, bg: true, nativeMedia: true, domains: ['hbomax.com', 'max.com'] },
-  { id: 'disneyplus',  name: 'Disney+',       url: 'https://www.disneyplus.com/',        color: ['#113CCF', '#0A1F6E'], glyph: 'D+', stream: true, bg: true, nativeMedia: true, domains: ['disneyplus.com', 'bamgrid.com', 'starplus.com'] },
-  { id: 'globoplay',   name: 'Globoplay',     url: 'https://globoplay.globo.com/',       color: ['#FB0234', '#B5001F'], glyph: 'Gp', stream: true, bg: true, nativeMedia: true, domains: ['globoplay.globo.com'] },
-  { id: 'paramount',   name: 'Paramount+',    url: 'https://www.paramountplus.com/br/',  color: ['#0064FF', '#003B99'], glyph: 'P+', stream: true, bg: true, nativeMedia: true, domains: ['paramountplus.com'] },
-  { id: 'crunchyroll', name: 'Crunchyroll',   url: 'https://www.crunchyroll.com/pt-br/', color: ['#F47521', '#C2560E'], glyph: 'Cr', stream: true, bg: true, nativeMedia: true, domains: ['crunchyroll.com'] },
-  { id: 'appletv',     name: 'Apple TV',      url: 'https://tv.apple.com/br',            color: ['#3a3a3a', '#000000'], glyph: 'tv', stream: true, bg: true, nativeMedia: true, domains: ['tv.apple.com'] },
+  { id: 'soundcloud',  name: 'SoundCloud',    url: 'https://soundcloud.com/',            color: ['#FF7700', '#FF3300'], glyph: 'SC', stream: true, bg: true, nativeMedia: true, domains: ['soundcloud.com', 'sndcdn.com', 'on.soundcloud.com'] },
+
+  // ----- E-mail, mensagens e arquivos -----
+  { id: 'outlook',     name: 'Outlook',       url: 'https://outlook.live.com/mail/',     color: ['#0078D4', '#0F4C8A'], glyph: 'O', alive: true, domains: ['outlook.live.com', 'outlook.com', 'office.com', 'live.com', 'microsoft.com'] },
+  { id: 'messenger',   name: 'Messenger',     url: 'https://www.messenger.com/',         color: ['#00B2FF', '#A033FF'], glyph: 'Ms', alive: true, domains: ['messenger.com', 'facebook.com', 'fbcdn.net'] },
+  { id: 'gdrive',      name: 'Google Drive',  url: 'https://drive.google.com/drive/my-drive', color: ['#1FA463', '#4285F4'], glyph: 'Dr', ua: 'firefox', domains: ['drive.google.com', 'docs.google.com', 'googleusercontent.com'] },
+
+  // ----- Jogos e compras -----
+  { id: 'steam',       name: 'Steam',         url: 'https://store.steampowered.com/',    color: ['#1B2838', '#2A475E'], glyph: 'St', domains: ['steampowered.com', 'steamcommunity.com', 'steamstatic.com', 's.team'] },
+  { id: 'mercadolivre', name: 'Mercado Livre', url: 'https://www.mercadolivre.com.br/',  color: ['#FFE600', '#F5C400'], glyph: 'ML', dark: true, domains: ['mercadolivre.com.br', 'mercadolivre.com', 'mercadolibre.com', 'mlstatic.com', 'mercadopago.com.br'] },
+  { id: 'shopee',      name: 'Shopee',        url: 'https://shopee.com.br/',             color: ['#EE4D2D', '#C7381B'], glyph: 'Sh', domains: ['shopee.com.br', 'shp.ee', 'susercontent.com'] },
+  { id: 'aliexpress',  name: 'AliExpress',    url: 'https://pt.aliexpress.com/',         color: ['#FF4747', '#D41C1C'], glyph: 'Ae', domains: ['aliexpress.com', 'aliexpress.us', 'alicdn.com', 's.click.aliexpress.com', 'a.aliexpress.com'] },
+  { id: 'amazon',      name: 'Amazon',        url: 'https://www.amazon.com.br/',         color: ['#232F3E', '#131A22'], glyph: 'a', domains: ['amazon.com.br', 'amzn.to', 'media-amazon.com', 'ssl-images-amazon.com'] },
+  { id: 'kabum',       name: 'KaBuM!',        url: 'https://www.kabum.com.br/',          color: ['#FF6500', '#0060B1'], glyph: 'Kb', domains: ['kabum.com.br'] },
 
   // ----- IAs (abre direto na conversa) -----
   { id: 'chatgpt',    name: 'ChatGPT',    url: 'https://chatgpt.com/',                color: ['#10A37F', '#0B7A5F'], glyph: 'G', ai: true, domains: ['chatgpt.com', 'openai.com'] },
