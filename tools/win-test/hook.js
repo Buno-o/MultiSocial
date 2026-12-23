@@ -28,6 +28,5 @@ app.whenReady().then(async () => {
     process.on('exit', () => L('app saiu'));
     L('pronto; pedindo para sair da conta'); fs.writeFileSync(T + '\\PRONTO', '1'); await sl(500);
     if (C.includes('shutdownl')) cp.spawn('shutdown.exe', ['/l'], { detached: true, stdio: 'ignore' });
-    else cp.spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\t\\sair.ps1'], { detached: true, stdio: 'ignore', windowsHide: true });
   } catch (e) { L('ERRO', e.stack); }
 });
