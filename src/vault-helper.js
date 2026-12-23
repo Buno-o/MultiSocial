@@ -26,9 +26,11 @@ try { app.disableHardwareAcceleration(); app.commandLine.appendSwitch('in-proces
 
 const VAULT_DIR = path.join(dir, 'Vault');
 const LOCK = path.join(VAULT_DIR, 'selando.lock');
+const HOLDING = path.join(VAULT_DIR, 'desligando'); // avisa o app que o guardião já respondeu "espere"
 const note = (...a) => { try { fs.appendFileSync(path.join(VAULT_DIR, 'cofre.log'), `[${new Date().toISOString()}] ${a.join(' ')}\n`); } catch {} };
 function finish(code) {
   try { const cur = fs.readFileSync(LOCK, 'utf8').trim(); if (cur === String(process.pid)) fs.rmSync(LOCK, { force: true }); } catch {}
+  try { fs.rmSync(HOLDING, { force: true }); } catch {}
   process.exit(code);
 }
 
@@ -76,14 +78,14 @@ function guard() {
   app.whenReady().then(() => {
     // janela escondida: é por ela que o Windows avisa que vai desligar
     w = new BaseWindow({ width: 420, height: 90, show: false, frame: false, resizable: false, center: true, skipTaskbar: true, title: 'MultiSocial: trancando seus dados (alguns segundos)', backgroundColor: '#050606' });
-    if (process.env.MS_GV === '1') { try { w.setOpacity(0); w.setPosition(-3000, -3000); w.setIgnoreMouseEvents(true); w.showInactive(); } catch (e) { note('ERRO', e.message); } }
-    w.on('session-end', (e) => note('guardião: session-end', JSON.stringify(e.reasons), 'visível', w.isVisible()));
     w.on('close', (e) => { if (!done) e.preventDefault(); });
     w.on('query-session-end', (e) => {
-      note('guardião: pergunta; visível', w.isVisible(), 'pronto', done);
+      if (process.env.MS_GD && !asked) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+      note('guardião: pergunta; pronto', done);
       if (done) return;
       e.preventDefault(); // "espere": só até terminar de trancar
       if (!asked) { asked = true; note('desligamento: segurando o Windows até trancar os dados'); try { w.showInactive(); } catch {} }
+      try { fs.writeFileSync(HOLDING, String(process.pid)); } catch {}
     });
   });
 }
