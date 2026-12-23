@@ -1,14 +1,16 @@
-// Processo auxiliar que sela o cofre depois que o MultiSocial fecha.
+// Processo auxiliar que tranca (sela) o cofre depois que o MultiSocial fecha.
 // O app principal não consegue criptografar as próprias pastas enquanto está aberto (o
-// navegador embutido mantém os arquivos em uso), então ele abre este auxiliar, passa a chave
-// pela entrada padrão (nunca por linha de comando nem por arquivo) e fecha. O auxiliar espera o
-// app terminar, sela as pastas e sai. Não usa a pasta de dados do app.
+// navegador embutido mantém os arquivos em uso), então quem faz isso é este auxiliar. A chave vem
+// pela entrada padrão (nunca por linha de comando nem por arquivo). Não usa a pasta de dados do app.
 //
-//  --ms-vault-seal                 fechamento normal: sem janela
-//  --ms-vault-seal --desligando    o Windows está desligando: mostra uma janelinha e segura o
-//                                  desligamento pelos segundos necessários para trancar tudo
-//  --ms-vault-seal --sobras        pastas que ficaram abertas (faltou luz): tranca com a chave pública
-const { app, BrowserWindow } = require('electron');
+//  --ms-vault-seal --guarda   abre junto com o cofre e fica parado esperando (sem janela na tela, sem
+//                             gastar processador). Quando o app fecha, trava ou é encerrado, tranca
+//                             tudo. Se o Windows estiver desligando, segura o desligamento pelos
+//                             segundos necessários. Precisa já estar aberto: durante o desligamento o
+//                             Windows não deixa abrir programas novos (testado no Windows Server).
+//  --ms-vault-seal            reserva, se o guardião não estiver aberto: aberto na hora de fechar
+//  --ms-vault-seal --sobras   pastas que ficaram abertas (faltou luz): tranca com a chave pública
+const { app, BaseWindow } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -20,53 +22,76 @@ const has = (k) => process.argv.includes(`--${k}`);
 const dir = arg('dir');
 const ppid = parseInt(arg('ppid'), 10) || 0;
 try { app.setPath('userData', path.join(os.tmpdir(), 'MultiSocial-cofre')); } catch {}
-try { app.disableHardwareAcceleration(); } catch {}
+try { app.disableHardwareAcceleration(); app.commandLine.appendSwitch('in-process-gpu'); } catch {}
 
 const VAULT_DIR = path.join(dir, 'Vault');
 const LOCK = path.join(VAULT_DIR, 'selando.lock');
-const READY = path.join(VAULT_DIR, 'desligando.pronto');
 const note = (...a) => { try { fs.appendFileSync(path.join(VAULT_DIR, 'cofre.log'), `[${new Date().toISOString()}] ${a.join(' ')}\n`); } catch {} };
 function finish(code) {
   try { const cur = fs.readFileSync(LOCK, 'utf8').trim(); if (cur === String(process.pid)) fs.rmSync(LOCK, { force: true }); } catch {}
-  try { fs.rmSync(READY, { force: true }); } catch {}
   process.exit(code);
 }
 
-let job = null;
-if (dir && path.isAbsolute(dir) && fs.existsSync(VAULT_DIR)) {
-  try {
-    if (has('sobras')) job = { dir, pub: fs.readFileSync(path.join(VAULT_DIR, 'publica.key'), 'utf8').trim() };
-    else job = { dir, ppid, key: fs.readFileSync(0, 'utf8').trim() };
-  } catch {}
-}
-
-if (!job) finish(2);
-else if (!has('desligando')) {
-  let code = 1;
-  try { code = run(job); } catch {}
-  finish(code);
-} else {
+function guard() {
+  let key = '';
+  let started = false; // já está trancando
   let done = false;
-  app.on('window-all-closed', () => {});
-  app.whenReady().then(() => {
-    const w = new BrowserWindow({
-      width: 440, height: 150, frame: false, resizable: false, minimizable: false, alwaysOnTop: true, center: true,
-      title: 'MultiSocial: trancando seus dados (alguns segundos)', backgroundColor: '#050606',
-      webPreferences: { sandbox: true, contextIsolation: true, javascript: false }
-    });
-    w.on('page-title-updated', (e) => e.preventDefault());
-    w.on('close', (e) => { if (!done) e.preventDefault(); });
-    // segura o desligamento só enquanto estiver trancando
-    w.on('query-session-end', (e) => { note('desligamento: o Windows perguntou ao auxiliar; segurando:', !done); if (!done) e.preventDefault(); });
-    w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<meta charset="utf-8"><body style="margin:0;height:100vh;display:grid;place-content:center;text-align:center;background:#050606;color:#e8ecef;font:15px Segoe UI,sans-serif"><b style="font-size:17px">Trancando seus dados…</b><p style="color:#8a929c;margin:8px 0 0">O computador desliga em seguida, em alguns segundos.</p>'));
-    try { fs.writeFileSync(READY, String(process.pid)); } catch {}
-    note('desligamento: auxiliar na tela');
-    const end = (code) => { if (done) return; done = true; finish(code); };
+  let asked = false;   // o Windows está desligando
+  let w = null;
+  const end = (code) => {
+    if (done) return;
+    done = true;
+    if (asked) note('desligamento: pronto, o Windows pode desligar');
+    finish(code);
+  };
+  const seal = () => {
+    if (started) return;
+    started = true;
+    if (!key) return end(3);
+    try { fs.writeFileSync(LOCK, String(process.pid)); } catch {}
+    const job = { dir, ppid, key };
+    // em outra linha de execução, para esta continuar respondendo ao Windows
     try {
       const wk = new Worker(path.join(__dirname, 'vault-seal.js'), { workerData: { msVaultSeal: job } });
       wk.on('message', end);
-      wk.on('error', () => end(1));
+      wk.on('error', () => { let c = 1; try { c = run(job); } catch {} end(c); });
       wk.on('exit', () => end(1));
     } catch { let c = 1; try { c = run(job); } catch {} end(c); }
+  };
+  // 1ª linha: a chave. "cancelar": cofre desligado ou app sendo apagado. Fim: o app fechou.
+  const buf = Buffer.alloc(256);
+  let text = '';
+  const next = () => fs.read(0, buf, 0, buf.length, null, (e, n) => {
+    if (e || !n) return seal();
+    text += buf.toString('utf8', 0, n);
+    for (let i; (i = text.indexOf('\n')) >= 0;) {
+      const line = text.slice(0, i).trim();
+      text = text.slice(i + 1);
+      if (line === 'cancelar') { if (!started) finish(0); } else if (!key && /^[0-9a-f]{64}$/.test(line)) key = line;
+    }
+    next();
   });
+  next();
+  app.on('window-all-closed', () => {});
+  app.whenReady().then(() => {
+    // janela escondida: é por ela que o Windows avisa que vai desligar
+    w = new BaseWindow({ width: 420, height: 90, show: false, frame: false, resizable: false, center: true, skipTaskbar: true, title: 'MultiSocial: trancando seus dados (alguns segundos)', backgroundColor: '#050606' });
+    w.on('close', (e) => { if (!done) e.preventDefault(); });
+    w.on('query-session-end', (e) => {
+      if (done) return;
+      e.preventDefault(); // "espere": só até terminar de trancar
+      if (!asked) { asked = true; note('desligamento: segurando o Windows até trancar os dados'); try { w.showInactive(); } catch {} }
+    });
+  });
+}
+
+if (!dir || !path.isAbsolute(dir) || !fs.existsSync(VAULT_DIR)) finish(2);
+else if (has('guarda')) guard();
+else {
+  let code = 1;
+  try {
+    code = has('sobras') ? run({ dir, pub: fs.readFileSync(path.join(VAULT_DIR, 'publica.key'), 'utf8').trim() })
+      : run({ dir, ppid, key: fs.readFileSync(0, 'utf8').trim() });
+  } catch (e) { note('erro', String(e && e.message || e)); }
+  finish(code);
 }

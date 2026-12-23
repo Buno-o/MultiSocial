@@ -35,8 +35,10 @@ foreach($c in $env:CENARIOS.Split(',')){
   $m = Start-Process mstsc -ArgumentList '/v:127.0.0.2 /w:1024 /h:700' -PassThru
   for($i=0;$i -lt 40;$i++){ Start-Sleep 3; if(Test-Path C:\t\app.log){break} }
   for($i=0;$i -lt 60;$i++){ if(Test-Path C:\t\PRONTO){break}; Start-Sleep 2 }
+  Get-CimInstance Win32_Process -Filter "Name='MultiSocial.exe'" | %{ $r=if($_.CommandLine -match '--guarda'){'GUARDIAO'}elseif($_.CommandLine -match '--type=(\S+)'){$matches[1]}else{'principal'}; "  proc $($_.ProcessId) pai $($_.ParentProcessId) $r memoria=$([int]($_.PrivatePageCount/1MB))MB cpu=$([math]::Round(($_.KernelModeTime+$_.UserModeTime)/1e7,2))s" }
+  if($c -match 'matar'){ for($i=0;$i -lt 60;$i++){ Start-Sleep 1; $u=& $prof; if((Test-Path "$u\Vault\ms-custom-a.msv") -and -not (Test-Path "$u\Vault\selando.lock")){"trancou $i s depois de o app morrer";break} } }
   $t0=Get-Date; $gone=$false; if($c -notmatch 'shutdownl'){ schtasks /run /tn mssair | Out-Null }
-  for($i=0;$i -lt 75;$i++){ $s=(quser 2>$null | Select-String tester); if(-not $s){$gone=$true;break}; if($i -in 3,7,12,30){Shot "$c-$i"}; Start-Sleep 1 }
+  for($i=0;$i -lt 75;$i++){ $s=(quser 2>$null | Select-String tester); if(-not $s){$gone=$true;break}; if($i -in 3,7,10,14,20){Shot "$c-$i"}; Start-Sleep 1 }
   "sessao encerrada: $gone em $([int]((Get-Date)-$t0).TotalSeconds) s"
   if(-not $gone){ $id=((quser | Select-String tester) -split '\s+' | ?{$_ -match '^\d+$'} | select -First 1); logoff $id; Start-Sleep 6 }
   Start-Sleep 3; Stop-Process -Id $m.Id -Force -ErrorAction SilentlyContinue

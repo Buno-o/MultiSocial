@@ -22,7 +22,7 @@ jobs:
       - name: sair da conta com o app aberto
         shell: powershell
         env:
-          CENARIOS: ewx,ewx-motivo
+          CENARIOS: desligar,matar
         run: .\tools\win-test\logoff.ps1
       - uses: actions/upload-artifact@v4
         if: always()

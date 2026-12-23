@@ -2693,6 +2693,7 @@ async function unlockApp(pin) {
     } finally { unlocking = false; send('lock:status', ''); }
     vaultKey = key;
     writeVaultCheck();
+    startGuardian();
     startSessions();
   }
   locked = false;
@@ -2833,11 +2834,13 @@ function enableVault(pin) {
   store.set('vault', wrapVaultKey(vaultKey, pin));
   store.saveNow();
   writeVaultCheck();
+  startGuardian();
   log('cofre ativado');
   sendConfig();
   return { ok: true };
 }
 function disableVault() {
+  stopGuardian();
   store.set('vault', null);
   vaultKey = null;
   for (const f of ['chave.check', 'publica.key']) { try { fs.rmSync(path.join(VAULT_DIR, f), { force: true }); } catch {} }
@@ -2846,55 +2849,91 @@ function disableVault() {
 }
 // Ao fechar: abre o auxiliar que espera o app sair e sela as pastas (a chave vai pela entrada
 // padrão do processo, nunca para o disco).
-function startSealHelper(extra, key) {
-  const exe = app.isPackaged ? launchTarget() : process.execPath;
+function startSealHelper(extra, input) {
+  // nunca pelo .exe portátil baixado: ele só descompacta e abre outro processo, e a chave não chegaria lá
+  const target = app.isPackaged ? launchTarget() : process.execPath;
+  const exe = target === process.env.PORTABLE_EXECUTABLE_FILE ? process.execPath : target;
   const args = [
     ...(app.isPackaged ? [] : [app.getAppPath()]),
     ...(process.argv.includes('--no-sandbox') ? ['--no-sandbox'] : []),
     '--ms-vault-seal', ...extra, `--dir=${app.getPath('userData')}`
   ];
-  const child = spawn(exe, args, { detached: true, stdio: [key ? 'pipe' : 'ignore', 'ignore', 'ignore'], windowsHide: !extra.includes('--desligando') });
+  const child = spawn(exe, args, { detached: true, stdio: [input === undefined ? 'ignore' : 'pipe', 'ignore', 'ignore'], windowsHide: true });
   child.on('error', (e) => log('auxiliar do cofre falhou', String(e)));
-  if (key) { child.stdin.on('error', () => {}); child.stdin.end(key.toString('hex')); }
-  if (child.pid) fs.writeFileSync(SEAL_LOCK, String(child.pid));
+  if (child.stdin) child.stdin.on('error', () => {});
   child.unref();
   return child;
 }
-function sealOnExit(shutdown = false) {
-  if (sealStarted || noSeal || !vaultOn() || !vaultKey) return false;
-  sealStarted = true;
+// Guardião: auxiliar que abre junto com o cofre e fica parado. Quando o app fecha, trava ou o Windows
+// desliga, ele tranca os dados (ver vault-helper.js).
+let guardian = null;
+let guardianRetry = null;
+function startGuardian(attempt = 0) {
+  clearTimeout(guardianRetry);
+  if (guardian || quitting || noSeal || !vaultOn() || !vaultKey) return;
+  // portátil logo depois de atualizar: espera a cópia rápida ficar pronta (o guardião roda de lá)
+  if (app.isPackaged && process.env.PORTABLE_EXECUTABLE_FILE && !runningFromFastCopy && !fastCopyReady() && attempt < 12) {
+    guardianRetry = setTimeout(() => startGuardian(attempt + 1), 5000);
+    return;
+  }
   try {
     writeVaultCheck();
-    startSealHelper([...(shutdown ? ['--desligando'] : []), `--ppid=${process.pid}`], vaultKey);
-    log(shutdown ? 'cofre: selando antes de o Windows desligar' : 'cofre: selando ao fechar');
+    const child = startSealHelper(['--guarda', `--ppid=${process.pid}`], true);
+    child.stdin.write(vaultKey.toString('hex') + '\n');
+    guardian = child;
+    child.on('exit', (code) => {
+      if (guardian !== child) return;
+      guardian = null;
+      if (quitting) return;
+      log('guardião do cofre fechou', code);
+      if (attempt < 20) guardianRetry = setTimeout(() => startGuardian(attempt + 12), 10000);
+    });
+  } catch (e) { log('guardião do cofre não abriu', String(e)); }
+}
+function stopGuardian() {
+  clearTimeout(guardianRetry);
+  const g = guardian;
+  guardian = null;
+  if (!g) return;
+  try { g.stdin.end('cancelar\n'); } catch {}
+  try { g.kill(); } catch {} // parado, não está trancando nada: pode encerrar na hora
+}
+function sealOnExit() {
+  if (noSeal) { stopGuardian(); return false; }
+  if (sealStarted || !vaultOn() || !vaultKey) return false;
+  sealStarted = true;
+  try {
+    if (guardian && guardian.pid) {
+      fs.writeFileSync(SEAL_LOCK, String(guardian.pid));
+      guardian.stdin.end(); // ele percebe também se o app cair sem passar por aqui
+    } else {
+      writeVaultCheck();
+      const child = startSealHelper([`--ppid=${process.pid}`], true);
+      child.stdin.end(vaultKey.toString('hex'));
+      if (child.pid) fs.writeFileSync(SEAL_LOCK, String(child.pid));
+    }
+    log('cofre: selando ao fechar');
     return true;
   } catch (e) { log('cofre: não consegui selar', String(e)); return false; }
 }
 // O Windows está desligando, reiniciando ou saindo da conta. O Electron não avisa pelo fechamento
 // normal nesse caso, então os dados ficavam destrancados no disco. Aqui o app pede ao Windows para
-// esperar, passa a vez para o auxiliar (que mostra uma janelinha e segura o desligamento pelos
-// segundos necessários) e fecha para soltar os arquivos.
+// esperar, grava o que falta e fecha na hora; o guardião assume e segura até trancar tudo.
 let sessionEnding = false;
 function onSessionEnd(e) {
   if (sessionEnding) { e.preventDefault(); return; }
+  const withVault = vaultOn() && !!vaultKey && !noSeal;
   quitting = true;
   saveTabs();
   store.saveNow();
-  const ready = path.join(VAULT_DIR, 'desligando.pronto');
-  try { fs.rmSync(ready, { force: true }); } catch {}
-  if (!sealOnExit(true)) return;
-  e.preventDefault();
+  if (!withVault) return;
   sessionEnding = true;
+  e.preventDefault();
   try { win.setTitle('MultiSocial: trancando seus dados (alguns segundos)'); } catch {}
+  log('o Windows está desligando: trancando os dados');
   // grava no disco o que as páginas ainda tinham só na memória
   for (const t of tabs) { try { const ses = t.view && t.view.webContents.session; if (ses) { ses.flushStorageData(); ses.cookies.flushStore().catch(() => {}); } } catch {} }
-  // fecha assim que o auxiliar estiver na tela (ou depois de 6 s, se ele não abrir)
-  const t0 = Date.now();
-  const iv = setInterval(() => {
-    if (!fs.existsSync(ready) && Date.now() - t0 < 6000) return;
-    clearInterval(iv);
-    app.exit(0);
-  }, 50);
+  setTimeout(() => { sealOnExit(); app.exit(0); }, 400);
 }
 // Dados que ficaram destrancados na última vez (faltou luz, o Windows forçou o fechamento). Se o PIN
 // não for digitado logo, tranca assim mesmo: a chave pública só serve para trancar.
@@ -2906,7 +2945,7 @@ function sealLeftovers(delay = 45000) {
   leftoverTimer = setTimeout(async () => {
     await waitSealHelper();
     if (vaultKey || unlocking || quitting || noSeal || !vault.hasOpen(PARTITIONS_DIR)) return;
-    try { startSealHelper(['--sobras']); log('cofre: trancando as sobras sem o PIN'); } catch (e) { log('cofre: não consegui trancar as sobras', String(e)); }
+    try { const c = startSealHelper(['--sobras']); if (c.pid) fs.writeFileSync(SEAL_LOCK, String(c.pid)); log('cofre: trancando as sobras sem o PIN'); } catch (e) { log('cofre: não consegui trancar as sobras', String(e)); }
   }, delay);
 }
 function exitApp(code = 0) {
@@ -2948,6 +2987,7 @@ function wipeAndExit(remove) {
   const userData = app.getPath('userData');
   if (app.isPackaged && !/multisocial/i.test(userData)) { log('reset recusado: pasta inesperada', userData); return; }
   noSeal = true;
+  stopGuardian();
   quitting = true;
   for (const t of [...tabs]) { try { closeTab(t.id); } catch {} }
   store.freeze();
