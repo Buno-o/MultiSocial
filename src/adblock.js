@@ -9,14 +9,14 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const { ipcMain, net } = require('electron');
-const { ElectronBlocker } = require('@ghostery/adblocker-electron');
+const { ElectronBlocker, Request } = require('@ghostery/adblocker-electron');
 
 const PRELOAD = require.resolve('@ghostery/adblocker-electron-preload');
 const DAY = 24 * 3600 * 1000;
 const RETRY = [60e3, 3 * 60e3, 10 * 60e3, 30 * 60e3]; // sem internet na primeira vez: tenta de novo nesses intervalos
 // listas em dia? (se a maioria falhou ao baixar, tenta de novo em 2 h em vez de esperar um dia)
 const isFresh = (m) => !!m && m.v === ENGINE_VERSION && Date.now() - m.at < ((m.fresh === undefined ? m.lists : m.fresh) < LISTS.length * 0.6 ? 2 * 3600 * 1000 : DAY);
-const ENGINE_VERSION = 1; // muda quando a lista de listas muda (força reconstruir)
+const ENGINE_VERSION = 2; // muda quando a lista de listas ou o jeito de montar muda (força reconstruir)
 
 const GH = 'https://raw.githubusercontent.com/uBlockOrigin/uAssetsCDN/main';
 const CDN = (p) => [`${GH}/${p}`, `https://ublockorigin.github.io/uAssetsCDN/${p}`, `https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/${p}`];
@@ -62,6 +62,82 @@ const AFFILIATE_EXCEPTIONS = [
   '@@||udrvvx.kabum.com.br^', '@@||mercadolivre.com.br^$removeparam', '@@||mercadolivre.com^$removeparam',
   '@@||mercadolibre.com^$removeparam', '@@||kabum.com.br^$removeparam', '@@||awin1.com^$removeparam'
 ].join('\n');
+
+// ---------------------------------------------------------------- proteção contra regra com defeito
+// O motor da Ghostery não entende regras do uBlock do tipo /expressão/$opções,ipaddress=/outra$/ :
+// lê a linha inteira como uma expressão só, sem as opções. Em 22/12/2026 uma delas tinha
+// "to=com|de|in", que virou "bloquear todo endereço com as letras 'de'", e nenhuma rede carregava.
+// Essas regras dependem de opções que o motor não tem, então nunca funcionariam: ficam de fora.
+const MISREAD = /^(?:@@)?\/.*\/\$~?[a-z0-9_-]+(?:[=,].*)?\/$/i;
+function cleanList(text) {
+  return text.split(/\r?\n/).filter((l) => !MISREAD.test(l)).join('\n');
+}
+// Arquivos sem os quais as redes não abrem. Lista nova só entra em uso se deixar todos passarem.
+// O nome do arquivo tem todos os pares de letras e números, para pegar qualquer regra curta demais.
+const PAIRS = (() => {
+  let s = '';
+  const a = 'abcdefghijklmnopqrstuvwxyz';
+  for (const x of a) for (const y of a) s += x + y;
+  for (let i = 0; i < 100; i++) s += String(i).padStart(2, '0');
+  return s;
+})();
+const ESSENTIAL = [
+  ['https://web.whatsapp.com/', ['https://static.whatsapp.net/rsrc.php/v4/yH/r/', 'https://web.whatsapp.com/assets/']],
+  ['https://www.instagram.com/', ['https://static.cdninstagram.com/rsrc.php/v4/yH/r/', 'https://www.instagram.com/static/bundles/']],
+  ['https://www.facebook.com/', ['https://static.xx.fbcdn.net/rsrc.php/v4/yH/r/', 'https://www.facebook.com/rsrc.php/v4/yH/r/']],
+  ['https://www.messenger.com/', ['https://static.xx.fbcdn.net/rsrc.php/v4/yH/r/']],
+  ['https://mail.google.com/mail/u/0/', ['https://mail.google.com/_/scs/mail-static/_/js/', 'https://www.gstatic.com/_/mss/boq-identity/_/js/']],
+  ['https://accounts.google.com/', ['https://www.gstatic.com/_/mss/boq-identity/_/js/', 'https://ssl.gstatic.com/accounts/']],
+  ['https://drive.google.com/', ['https://www.gstatic.com/_/apps-fileview/_/js/']],
+  ['https://www.youtube.com/', ['https://www.youtube.com/s/desktop/', 'https://www.youtube.com/s/_/ytmainappweb/_/js/']],
+  ['https://x.com/', ['https://abs.twimg.com/responsive-web/client-web/']],
+  ['https://www.tiktok.com/', ['https://lf16-tiktok-web.tiktokcdn-us.com/obj/tiktok-web-tx/']],
+  ['https://web.telegram.org/', ['https://web.telegram.org/a/']],
+  ['https://discord.com/app', ['https://discord.com/assets/']],
+  ['https://www.twitch.tv/', ['https://assets.twitch.tv/assets/']],
+  ['https://kick.com/', ['https://kick.com/_next/static/chunks/']],
+  ['https://www.linkedin.com/', ['https://static.licdn.com/aero-v1/sc/h/']],
+  ['https://www.reddit.com/', ['https://www.redditstatic.com/shreddit/']],
+  ['https://www.pinterest.com/', ['https://s.pinimg.com/webapp/']],
+  ['https://chatgpt.com/', ['https://chatgpt.com/cdn/assets/']],
+  ['https://claude.ai/', ['https://claude.ai/_next/static/chunks/']],
+  ['https://chat.deepseek.com/', ['https://chat.deepseek.com/static/']],
+  ['https://outlook.live.com/mail/', ['https://res.cdn.office.net/owamail/']]
+];
+// devolve o primeiro endereço essencial que o motor bloquearia ('' = tudo certo)
+function engineProblem(engine) {
+  const hit = (url, sourceUrl, type) => {
+    const r = engine.match(Request.fromRawDetails({ url, sourceUrl, type }));
+    return r.match || r.redirect ? `${url.slice(0, 90)} (${type}) por ${String(r.filter || '').slice(0, 160)}` : '';
+  };
+  for (const [page, bases] of ESSENTIAL) {
+    const p = hit(page, page, 'document');
+    if (p) return p;
+    for (const b of bases) {
+      const x = hit(`${b}${PAIRS}.js`, page, 'script') || hit(`${b}${PAIRS}.css`, page, 'stylesheet') || hit(`${b}${PAIRS}`, page, 'xhr');
+      if (x) return x;
+    }
+  }
+  return '';
+}
+const parseEngine = (texts) => ElectronBlocker.parse(texts.join('\n'), {
+  loadCosmeticFilters: true, loadNetworkFilters: true, enableMutationObserver: true, guessRequestTypeFromUrl: true
+});
+// monta o motor e confere; se alguma lista estragar os sites, deixa só ela de fora
+function buildEngine(items) {
+  const make = (list) => parseEngine([...list.map((x) => x.text), AFFILIATE_EXCEPTIONS]);
+  let engine = make(items);
+  let why = engineProblem(engine);
+  if (!why) return { engine, used: items, skipped: [] };
+  logFn('adblock: regra com defeito nas listas novas', why);
+  const skipped = [];
+  const used = items.filter((x) => { const bad = !!engineProblem(parseEngine([x.text])); if (bad) skipped.push(x.id); return !bad; });
+  engine = make(used);
+  why = engineProblem(engine);
+  if (why || !used.length) throw new Error('as listas novas bloqueariam os próprios sites; mantendo as anteriores. ' + why);
+  logFn('adblock: listas deixadas de fora', skipped.join(', '));
+  return { engine, used, skipped };
+}
 
 let dir = '';
 let blocker = null;
@@ -122,20 +198,19 @@ async function downloadList(l) {
 let fresh = 0; // listas realmente baixadas agora (as outras vieram da cópia guardada)
 async function build() {
   fresh = 0;
-  const texts = [];
-  let ok = 0;
+  const items = [];
   for (let i = 0; i < LISTS.length; i += 6) { // baixa de 6 em 6
-    const part = await Promise.all(LISTS.slice(i, i + 6).map(downloadList));
-    for (const t of part) if (t) { texts.push(t); ok++; }
+    const chunk = LISTS.slice(i, i + 6);
+    const part = await Promise.all(chunk.map(downloadList));
+    part.forEach((t, k) => { if (t) items.push({ id: chunk[k].id, text: cleanList(t) }); });
   }
-  if (!ok) throw new Error('nenhuma lista disponível');
-  texts.push(AFFILIATE_EXCEPTIONS);
-  const engine = ElectronBlocker.parse(texts.join('\n'), {
-    loadCosmeticFilters: true, loadNetworkFilters: true, enableMutationObserver: true, guessRequestTypeFromUrl: true
-  });
+  if (!items.length) throw new Error('nenhuma lista disponível');
+  const { engine, used, skipped } = buildEngine(items);
+  const ok = used.length;
   await fsp.mkdir(dir, { recursive: true });
-  await fsp.writeFile(path.join(dir, 'motor.bin'), Buffer.from(engine.serialize()));
-  await fsp.writeFile(path.join(dir, 'motor.json'), JSON.stringify({ v: ENGINE_VERSION, at: Date.now(), lists: ok, fresh, total: LISTS.length }));
+  const put = async (name, data) => { const f = path.join(dir, name); await fsp.writeFile(f + '.tmp', data); await fsp.rename(f + '.tmp', f); };
+  await put('motor.bin', Buffer.from(engine.serialize()));
+  await put('motor.json', JSON.stringify({ v: ENGINE_VERSION, at: Date.now(), lists: ok, fresh, total: LISTS.length, skipped }));
   logFn('adblock: listas atualizadas', ok, 'de', LISTS.length);
   return engine;
 }
@@ -155,7 +230,11 @@ async function init(userDataDir, log, onReady) {
   let meta = null;
   try { meta = JSON.parse(await fsp.readFile(path.join(dir, 'motor.json'), 'utf8')); } catch {}
   if (meta && meta.v === ENGINE_VERSION) {
-    try { blocker = ElectronBlocker.deserialize(new Uint8Array(await fsp.readFile(path.join(dir, 'motor.bin')))); } catch (e) { logFn('adblock: motor salvo ilegível', String(e)); }
+    try {
+      const e = ElectronBlocker.deserialize(new Uint8Array(await fsp.readFile(path.join(dir, 'motor.bin'))));
+      const why = engineProblem(e);
+      if (why) logFn('adblock: motor salvo bloquearia os próprios sites; montando de novo', why); else blocker = e;
+    } catch (e) { logFn('adblock: motor salvo ilegível', String(e)); }
   }
   if (!blocker) {
     // primeira vez: monta as listas agora
@@ -219,4 +298,4 @@ function disable(ses) {
   try { if (id) ses.unregisterPreloadScript(id); } catch {}
 }
 
-module.exports = { RETRY, init, update, status, enable, disable, LISTS, hostsToFilters, AFFILIATE_EXCEPTIONS };
+module.exports = { cleanList, buildEngine, engineProblem, RETRY, init, update, status, enable, disable, LISTS, hostsToFilters, AFFILIATE_EXCEPTIONS };

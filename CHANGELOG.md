@@ -1,3 +1,9 @@
+## Novidades da v1.13.2 — redes que não carregavam
+
+- **Corrigido: WhatsApp, Instagram, Facebook, Gmail e outras redes ficavam presas na tela inicial com o bloqueador de anúncios ligado.** Uma regra nova das listas do uBlock, de 22/12, era lida errado e bloqueava arquivos dos próprios sites. Seus logins não foram afetados.
+- Regras que o bloqueador não entende agora são ignoradas.
+- Antes de usar listas novas, o app confere se elas deixam passar os arquivos essenciais das redes. Se uma lista vier com defeito, só ela fica de fora, e as outras continuam bloqueando anúncios.
+
 ## Novidades da v1.13.1 — visual preto e ícone na barra de tarefas
 
 - **Ícone da barra de tarefas**: o Windows continuava mostrando o ícone antigo, mesmo desafixando e fixando de novo, porque guarda o desenho em cache. Agora o app usa um arquivo de ícone próprio para cada desenho e corrige sozinho os atalhos e o ícone fixado.

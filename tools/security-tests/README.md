@@ -75,3 +75,7 @@ Os dois últimos usam este gancho no fim de uma **cópia** do `src/main.js` (nun
 ```js
 if (process.env.MS_SELFTEST) global.__x = (code) => eval(code);
 ```
+
+## Bloqueador (v1.13.2)
+
+- `bloqueador-test.js`: a regra das listas do uBlock de 22/12/2026 que impedia as redes de abrir, e a conferência que barra regras parecidas.
