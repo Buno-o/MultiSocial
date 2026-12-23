@@ -1,8 +1,15 @@
-## Novidades da v1.13.2 — redes que não carregavam
+## Novidades da v1.13.2 — redes que não carregavam e cofre no desligamento
 
-- **Corrigido: WhatsApp, Instagram, Facebook, Gmail e outras redes ficavam presas na tela inicial com o bloqueador de anúncios ligado.** Uma regra nova das listas do uBlock, de 22/12, era lida errado e bloqueava arquivos dos próprios sites. Seus logins não foram afetados.
-- Regras que o bloqueador não entende agora são ignoradas.
-- Antes de usar listas novas, o app confere se elas deixam passar os arquivos essenciais das redes. Se uma lista vier com defeito, só ela fica de fora, e as outras continuam bloqueando anúncios.
+**Bloqueador de anúncios**
+- **Corrigido: WhatsApp, Instagram, Facebook, Gmail e outras redes ficavam presas na tela inicial com o bloqueador ligado.** Uma regra nova das listas do uBlock, de 22/12, era lida errado e bloqueava arquivos dos próprios sites. Seus logins não foram afetados.
+- Para não acontecer de novo, toda lista nova passa por testes antes de ser usada: não pode bloquear os arquivos essenciais das redes, nem o que já carregava bem nos sites que você usa, nem esconder a página inteira. Lista com defeito fica de fora, e as outras continuam valendo.
+- As peças que montam as redes principais agora passam sempre, mesmo que uma regra diga o contrário.
+
+**Cofre (criptografia dos dados das redes)**
+- **Os dados agora são trancados também quando o Windows desliga, reinicia ou sai da conta com o app aberto.** Antes, nesses casos, eles ficavam destrancados no disco. O Windows espera alguns segundos até terminar.
+- Também tranca se o app travar ou for encerrado à força. Se faltar luz, tranca na próxima abertura, mesmo antes do PIN.
+- Corrigida uma falha rara em que uma sobra de cache fazia o app descartar o login guardado no cofre.
+- Com o cofre ligado, um processo pequeno fica aberto junto (cerca de 75 MB de memória).
 
 ## Novidades da v1.13.1 — visual preto e ícone na barra de tarefas
 

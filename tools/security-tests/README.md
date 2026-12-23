@@ -76,6 +76,9 @@ Os dois últimos usam este gancho no fim de uma **cópia** do `src/main.js` (nun
 if (process.env.MS_SELFTEST) global.__x = (code) => eval(code);
 ```
 
-## Bloqueador (v1.13.2)
+## v1.13.2
 
-- `bloqueador-test.js`: a regra das listas do uBlock de 22/12/2026 que impedia as redes de abrir, e a conferência que barra regras parecidas.
+- `bloqueador-test.js` (Electron): a regra das listas do uBlock de 22/12/2026 que impedia as redes de abrir, e as conferências que barram regras parecidas.
+- `cofre-estado-test.js` (só Node): qual lado vale quando existem a pasta aberta e o arquivo trancado.
+- `../win-test/`: o desligamento num Windows de verdade. Abre o app numa segunda conta (área de trabalho remota para a própria máquina), sai da conta com o app aberto e confere se tudo foi trancado. Roda só ao enviar para o ramo `teste-windows`; não publica nada.
+  - Descoberto ali: durante o desligamento o Windows não deixa abrir programas novos (por isso o guardião já fica aberto) e espera por quem responder primeiro (por isso o app só responde depois do guardião).

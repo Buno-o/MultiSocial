@@ -104,21 +104,78 @@ const ESSENTIAL = [
   ['https://chat.deepseek.com/', ['https://chat.deepseek.com/static/']],
   ['https://outlook.live.com/mail/', ['https://res.cdn.office.net/owamail/']]
 ];
-// devolve o primeiro endereço essencial que o motor bloquearia ('' = tudo certo)
+// Peças que montam as próprias redes (não são anúncio): passam sempre, digam o que disserem as listas.
+// É a última proteção: mesmo que uma regra ruim escape das conferências, as redes principais abrem.
+const CORE = [
+  /^https:\/\/(?:static\.whatsapp\.net|static\.cdninstagram\.com|static\.xx\.fbcdn\.net|www\.facebook\.com|www\.instagram\.com|www\.messenger\.com)\/rsrc\.php\//,
+  /^https:\/\/web\.whatsapp\.com\/(?:$|\?|sw\.js|assets\/|serviceworker)/,
+  /^https:\/\/mail\.google\.com\/(?:_\/scs\/mail-static\/|mail\/u\/)/,
+  /^https:\/\/(?:www|ssl)\.gstatic\.com\/(?:_\/mss\/|_\/apps-|_\/mail-static|_\/boq|accounts\/)/,
+  /^https:\/\/www\.youtube\.com\/s\/(?:desktop|player|_)\//,
+  /^https:\/\/abs\.twimg\.com\/(?:responsive-web|x-web)\//,
+  /^https:\/\/web\.telegram\.org\/[ak]\//,
+  /^https:\/\/discord\.com\/assets\//,
+  /^https:\/\/assets\.twitch\.tv\/assets\//,
+  /^https:\/\/(?:kick\.com|claude\.ai)\/_next\/static\//,
+  /^https:\/\/static\.licdn\.com\/aero-v1\//,
+  /^https:\/\/www\.redditstatic\.com\/shreddit\//,
+  /^https:\/\/s\.pinimg\.com\/webapp\//,
+  /^https:\/\/chatgpt\.com\/cdn\/assets\//,
+  /^https:\/\/res\.cdn\.office\.net\/owamail\//
+];
+const CORE_TYPES = new Set(['mainFrame', 'script', 'stylesheet', 'font', 'webSocket', 'xhr', 'other']);
+const isCore = (url, type) => CORE_TYPES.has(type) && CORE.some((re) => re.test(url));
+
+// Amostra do uso real: scripts e estilos que carregaram bem nas redes da pessoa (só na memória, sem
+// os parâmetros). Lista nova que passaria a bloquear vários deles de uma vez está com defeito. Vale
+// para qualquer site, inclusive os adicionados à mão, que não estão na lista de essenciais.
+const seen = new Map(); // endereço -> { page, type }
+function remember(d, page) {
+  if (d.resourceType !== 'script' && d.resourceType !== 'stylesheet') return;
+  if (!/^https:/.test(d.url) || !/^https?:/.test(page || '')) return;
+  const url = d.url.split(/[?#]/)[0];
+  if (seen.has(url)) return;
+  if (seen.size >= 800) seen.delete(seen.keys().next().value);
+  seen.set(url, { page, type: d.resourceType });
+}
+function sampleProblem(engine) {
+  if (seen.size < 25) return '';
+  let bad = 0;
+  let first = '';
+  for (const [url, s] of seen) {
+    const r = engine.match(Request.fromRawDetails({ url, sourceUrl: s.page, type: s.type }));
+    if (r.match || r.redirect) { bad++; if (!first) first = new URL(url).hostname + ' por ' + String(r.filter || '').slice(0, 120); }
+  }
+  return bad >= 3 && bad / seen.size > 0.03 ? `bloquearia ${bad} de ${seen.size} arquivos que funcionam hoje (${first})` : '';
+}
+// Regra visual larga demais (esconderia a página inteira)
+const WHOLE_PAGE = /^(?:html|body|main|div|span|a|button|input|img|video|section|\*|#app|#root|#react-root|#__next|\[role="main"\])$/i;
+function hidesPage(engine, url) {
+  const { hostname } = new URL(url);
+  const css = engine.getCosmeticsFilters({ url, hostname, domain: hostname.split('.').slice(-2).join('.') }).styles || '';
+  for (const [, selectors, rules] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!/display\s*:\s*none|visibility\s*:\s*hidden/i.test(rules)) continue; // as outras só ajustam (ex.: liberar a rolagem)
+    const bad = selectors.split(/,(?![^(\[]*[)\]])/).map((x) => x.trim()).find((x) => WHOLE_PAGE.test(x));
+    if (bad) return `esconderia a página ${hostname} (${bad})`;
+  }
+  return '';
+}
+
+// devolve o primeiro problema que o motor causaria nas redes ('' = tudo certo)
 function engineProblem(engine) {
   const hit = (url, sourceUrl, type) => {
     const r = engine.match(Request.fromRawDetails({ url, sourceUrl, type }));
     return r.match || r.redirect ? `${url.slice(0, 90)} (${type}) por ${String(r.filter || '').slice(0, 160)}` : '';
   };
   for (const [page, bases] of ESSENTIAL) {
-    const p = hit(page, page, 'document');
+    const p = hit(page, page, 'document') || hidesPage(engine, page);
     if (p) return p;
     for (const b of bases) {
       const x = hit(`${b}${PAIRS}.js`, page, 'script') || hit(`${b}${PAIRS}.css`, page, 'stylesheet') || hit(`${b}${PAIRS}`, page, 'xhr');
       if (x) return x;
     }
   }
-  return '';
+  return sampleProblem(engine);
 }
 const parseEngine = (texts) => ElectronBlocker.parse(texts.join('\n'), {
   loadCosmeticFilters: true, loadNetworkFilters: true, enableMutationObserver: true, guessRequestTypeFromUrl: true
@@ -279,11 +336,29 @@ function status() {
   return { ready: !!blocker, at: meta.at || 0, lists: meta.lists || 0, total: LISTS.length };
 }
 
+// uma regra tentou bloquear uma peça da própria rede: deixa passar e anota (sem encher o log)
+let coreWarns = 0;
+function warnCore(url) {
+  if (++coreWarns <= 5) logFn('adblock: regra ignorada, ela bloquearia a própria rede', url.split('?')[0].slice(0, 120));
+}
+
 // Liga/desliga numa sessão (cada rede tem a sua). Os handlers chamam o motor atual, então
 // atualizar as listas não precisa religar nada.
 function enable(ses) {
   if (sessions.has(ses)) return;
-  ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (d, cb) => { if (!blocker) return cb({}); try { blocker.onBeforeRequest(d, cb); } catch { cb({}); } });
+  ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (d, cb) => {
+    if (!blocker) return cb({});
+    let answered = false;
+    const reply = (r) => {
+      if (answered) return;
+      answered = true;
+      if (r && (r.cancel || r.redirectURL)) {
+        if (isCore(d.url, d.resourceType)) { warnCore(d.url); return cb({}); }
+      } else { try { remember(d, d.referrer || (d.webContents && d.webContents.getURL())); } catch {} }
+      cb(r || {});
+    };
+    try { blocker.onBeforeRequest(d, reply); } catch { reply({}); }
+  });
   ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (d, cb) => { if (!blocker) return cb({}); try { blocker.onHeadersReceived(d, cb); } catch { cb({}); } });
   let id;
   try { id = ses.registerPreloadScript({ type: 'frame', filePath: PRELOAD }); } catch (e) { logFn('adblock: preload falhou', String(e)); }
@@ -298,4 +373,4 @@ function disable(ses) {
   try { if (id) ses.unregisterPreloadScript(id); } catch {}
 }
 
-module.exports = { cleanList, buildEngine, engineProblem, RETRY, init, update, status, enable, disable, LISTS, hostsToFilters, AFFILIATE_EXCEPTIONS };
+module.exports = { remember, seen, isCore, cleanList, buildEngine, engineProblem, RETRY, init, update, status, enable, disable, LISTS, hostsToFilters, AFFILIATE_EXCEPTIONS };

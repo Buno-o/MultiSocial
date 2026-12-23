@@ -1,0 +1,33 @@
+name: Teste no Windows (não publica nada)
+on:
+  push:
+    branches: ['teste-windows']
+permissions:
+  contents: read
+jobs:
+  t:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - name: gancho de teste (só nesta cópia)
+        shell: bash
+        run: printf '\nif (process.env.MS_SELFTEST) { global.__x = (c) => eval(c); require(process.env.MS_SELFTEST); }\n' >> src/main.js
+      - run: npx electron-builder --win dir --x64 --publish never
+      - name: cofre e configurações
+        shell: bash
+        run: |
+          node tools/security-tests/varredura-dados.js src
+          node tools/security-tests/cofre-estado-test.js
+          node node_modules/electron/install.js; ELECTRON_ENABLE_LOGGING=1 node_modules/electron/dist/electron.exe tools/security-tests/bloqueador-test.js || echo 'BLOQUEADOR FALHOU'
+      - name: sair da conta com o app aberto
+        shell: powershell
+        env:
+          CENARIOS: normal1,normal2,normal3,normal4,matar1
+        run: .\tools\win-test\logoff.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: telas, path: 'C:\t\*.png', if-no-files-found: ignore, retention-days: 1 }

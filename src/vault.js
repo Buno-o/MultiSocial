@@ -3,6 +3,9 @@
 // PIN (scrypt) dentro do config criptografado; sem o PIN, os arquivos .msv são ilegíveis.
 //
 // Formato do .msv: "MSV1" + iv(12) + dados criptografados + tag(16)
+//        ou        "MSV2" + chave pública avulsa(32) + iv(12) + dados criptografados + tag(16)
+// O MSV2 é usado para trancar dados que ficaram abertos (faltou luz, o app foi morto) ANTES de a
+// pessoa digitar o PIN: qualquer um consegue trancar com a chave pública, mas só o PIN abre.
 // Dados (antes de criptografar): sequência de registros
 //   1 = arquivo: tipo(1) tamCaminho(u32) caminho(utf8) tamanho(u64) bytes
 //   2 = pasta:   tipo(1) tamCaminho(u32) caminho(utf8)
@@ -13,6 +16,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const MAGIC = Buffer.from('MSV1');
+const MAGIC2 = Buffer.from('MSV2');
 const NAME_RE = /^ms-[a-z0-9-]+$/i;
 // cache que o navegador refaz sozinho: não vale guardar (só deixa o cofre maior e mais lento)
 const SKIP = new Set(['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'GPUPersistentCache', 'Shared Dictionary']);
@@ -25,6 +29,33 @@ function checkValue(key) {
   return crypto.createHash('sha256').update(key).update('multisocial-vault-check').digest('hex');
 }
 
+// Par de chaves X25519 tirado da própria chave do cofre (não precisa guardar mais nenhum segredo)
+function privateFrom(key) {
+  const seed = Buffer.from(crypto.hkdfSync('sha256', key, Buffer.alloc(0), 'multisocial-vault-x25519', 32));
+  return crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b656e04220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
+}
+const SPKI = Buffer.from('302a300506032b656e032100', 'hex');
+const rawPublic = (k) => (k.type === 'public' ? k : crypto.createPublicKey(k)).export({ format: 'der', type: 'spki' }).subarray(SPKI.length);
+const publicFromRaw = (raw) => crypto.createPublicKey({ key: Buffer.concat([SPKI, raw]), format: 'der', type: 'spki' });
+function publicKeyOf(key) { return rawPublic(privateFrom(key)).toString('hex'); }
+function sharedKey(priv, pub, eph, rcpt) {
+  const s = crypto.diffieHellman({ privateKey: priv, publicKey: pub });
+  return Buffer.from(crypto.hkdfSync('sha256', s, Buffer.concat([eph, rcpt]), 'multisocial-vault-msv2', 32));
+}
+// chave e começo do arquivo para trancar: com a chave do cofre (Buffer) ou só com a pública ({ pub })
+function sealHead(key) {
+  const iv = crypto.randomBytes(12);
+  if (Buffer.isBuffer(key)) return { k: key, iv, head: Buffer.concat([MAGIC, iv]) };
+  const rcpt = Buffer.from(String(key && key.pub || ''), 'hex');
+  if (rcpt.length !== 32) throw new Error('chave pública do cofre inválida');
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('x25519');
+  const eph = rawPublic(publicKey);
+  return { k: sharedKey(privateKey, publicFromRaw(rcpt), eph, rcpt), iv, head: Buffer.concat([MAGIC2, eph, iv]) };
+}
+
+// grava tudo mesmo (com o disco quase cheio, uma gravação pode parar no meio sem dar erro)
+function writeAll(fd, b) { let o = 0; while (o < b.length) o += fs.writeSync(fd, b, o, b.length - o); }
+
 function safeRel(rel) {
   if (!rel || rel.length > 2048 || path.isAbsolute(rel) || /^[a-z]:/i.test(rel)) return null;
   const parts = rel.split(/[\\/]+/);
@@ -34,14 +65,13 @@ function safeRel(rel) {
 
 // ---------------------------------------------------------------- selar (síncrono, processo auxiliar)
 function sealDirSync(src, out, key) {
-  const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const { k, iv, head } = sealHead(key);
+  const c = crypto.createCipheriv('aes-256-gcm', k, iv);
   const tmp = out + '.tmp';
   const fd = fs.openSync(tmp, 'w');
   try {
-    fs.writeSync(fd, MAGIC);
-    fs.writeSync(fd, iv);
-    const put = (b) => { const e = c.update(b); if (e.length) fs.writeSync(fd, e); };
+    writeAll(fd, head);
+    const put = (b) => { const e = c.update(b); if (e.length) writeAll(fd, e); };
     const header = (type, rel, size) => {
       const p = Buffer.from(rel.split(path.sep).join('/'), 'utf8');
       const h = Buffer.alloc(5 + p.length + (type === 1 ? 8 : 0));
@@ -75,8 +105,8 @@ function sealDirSync(src, out, key) {
     walk(src, '', true);
     put(Buffer.from([0]));
     const fin = c.final();
-    if (fin.length) fs.writeSync(fd, fin);
-    fs.writeSync(fd, c.getAuthTag());
+    if (fin.length) writeAll(fd, fin);
+    writeAll(fd, c.getAuthTag());
     fs.fsyncSync(fd);
   } catch (e) {
     try { fs.closeSync(fd); } catch {}
@@ -85,6 +115,43 @@ function sealDirSync(src, out, key) {
   }
   fs.closeSync(fd);
   fs.renameSync(tmp, out);
+}
+
+// Estado do cofre no disco, para nunca ter que adivinhar qual lado é o mais novo:
+//   { aberto: true, selados: [nomes já trancados nesta passada] }  dados em uso nas pastas abertas
+//   { aberto: false }                                              tudo trancado
+// Sem isso, uma pasta recriada por um processo do navegador que ainda estava terminando (só com
+// cache dentro) parecia mais nova que o cofre, e os logins trancados eram descartados.
+const stateFile = (vaultDir) => path.join(vaultDir, 'estado.json');
+function readState(vaultDir) {
+  try { const s = JSON.parse(fs.readFileSync(stateFile(vaultDir), 'utf8')); return { aberto: s.aberto !== false, selados: Array.isArray(s.selados) ? s.selados.map(String) : [] }; } catch { return null; }
+}
+function writeState(vaultDir, s) {
+  const f = stateFile(vaultDir);
+  const fd = fs.openSync(f + '.tmp', 'w');
+  try { writeAll(fd, Buffer.from(JSON.stringify(s))); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(f + '.tmp', f);
+}
+function markOpen(vaultDir) { fs.mkdirSync(vaultDir, { recursive: true }); writeState(vaultDir, { aberto: true, selados: [] }); }
+function clearState(vaultDir) { fs.rmSync(stateFile(vaultDir), { force: true }); }
+// a pasta aberta é só sobra de cache? (o que vale é o .msv já trancado)
+function isStray(state, vaultDir, name) {
+  return !!state && (state.aberto === false || state.selados.includes(name)) && fs.existsSync(path.join(vaultDir, name + '.msv'));
+}
+function trashDir(src) {
+  const trash = src + TRASH;
+  fs.rmSync(trash, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  fs.renameSync(src, trash);
+}
+// Depois de trancar: joga fora pastas recriadas por processos que ainda estavam terminando
+function sweepStray(partitionsDir, vaultDir, log = () => {}) {
+  const state = readState(vaultDir);
+  let names = [];
+  try { names = fs.readdirSync(partitionsDir).filter((n) => NAME_RE.test(n)); } catch { return 0; }
+  let n = 0;
+  for (const name of names) if (isStray(state, vaultDir, name)) { trashDir(path.join(partitionsDir, name)); n++; log('sobra de cache descartada', name); }
+  cleanTrashSync(partitionsDir, vaultDir);
+  return n;
 }
 
 // Sela todas as pastas de dados das redes. Só apaga a pasta aberta depois que o .msv foi
@@ -96,16 +163,18 @@ function sealAllSync(partitionsDir, vaultDir, key, log = () => {}) {
   let names = [];
   try { names = fs.readdirSync(partitionsDir).filter((n) => NAME_RE.test(n)); } catch { return 0; }
   let done = 0;
+  const state = readState(vaultDir) || { aberto: true, selados: [] };
   for (const name of names) {
     const src = path.join(partitionsDir, name);
     try { if (!fs.statSync(src).isDirectory()) continue; } catch { continue; }
+    if (isStray(state, vaultDir, name)) { trashDir(src); continue; } // já trancada: isto é sobra
     sealDirSync(src, path.join(vaultDir, name + '.msv'), key);
-    const trash = src + TRASH;
-    fs.rmSync(trash, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    fs.renameSync(src, trash);
+    trashDir(src);
+    if (state.aberto) { state.selados.push(name); writeState(vaultDir, state); }
     done++;
     log('selado', name);
   }
+  writeState(vaultDir, { aberto: false });
   cleanTrashSync(partitionsDir, vaultDir); // se algo ainda estiver em uso, dá erro e quem chamou tenta de novo
   return done;
 }
@@ -131,7 +200,7 @@ class Unpacker {
       if (this.fh) {
         if (!this.buf.length) return;
         const n = Math.min(this.left, this.buf.length);
-        await this.fh.write(this.buf.subarray(0, n));
+        for (let o = 0; o < n;) o += (await this.fh.write(this.buf, o, n - o)).bytesWritten;
         this.buf = this.buf.subarray(n);
         this.left -= n;
         if (!this.left) { await this.fh.close(); this.fh = null; }
@@ -170,16 +239,23 @@ async function unsealFile(file, dest, key) {
   await fsp.mkdir(tmp, { recursive: true });
   let up = null;
   try {
-    const head = Buffer.alloc(16);
-    await fh.read(head, 0, 16, 0);
-    if (!head.subarray(0, 4).equals(MAGIC)) throw new Error('não é um arquivo do cofre');
+    const head = Buffer.alloc(48);
+    const got = (await fh.read(head, 0, 48, 0)).bytesRead;
+    let k = key;
+    let start = 16;
+    if (head.subarray(0, 4).equals(MAGIC2) && got === 48 && st.size >= 48 + 16) {
+      const priv = privateFrom(key);
+      const eph = Buffer.from(head.subarray(4, 36));
+      k = sharedKey(priv, publicFromRaw(eph), eph, rawPublic(priv));
+      start = 48;
+    } else if (!head.subarray(0, 4).equals(MAGIC)) throw new Error('não é um arquivo do cofre');
     const tag = Buffer.alloc(16);
     await fh.read(tag, 0, 16, st.size - 16);
-    const d = crypto.createDecipheriv('aes-256-gcm', key, head.subarray(4, 16));
+    const d = crypto.createDecipheriv('aes-256-gcm', k, head.subarray(start - 12, start));
     d.setAuthTag(tag);
     up = new Unpacker(tmp);
     const buf = Buffer.alloc(CHUNK);
-    let pos = 16;
+    let pos = start;
     const end = st.size - 16;
     while (pos < end) {
       const { bytesRead } = await fh.read(buf, 0, Math.min(CHUNK, end - pos), pos);
@@ -199,8 +275,8 @@ async function unsealFile(file, dest, key) {
   await fsp.rename(tmp, dest);
 }
 
-// Abre todos os .msv para a pasta Partitions. Se a pasta aberta já existir (o app fechou sem
-// selar), ela é a mais nova: o .msv antigo é descartado. Falha passageira do sistema (disco cheio,
+// Abre todos os .msv para a pasta Partitions. Se a pasta aberta já existir, o estado do cofre diz
+// qual vale: o app fechou sem selar (vale a pasta) ou é sobra de cache (vale o .msv). Falha passageira do sistema (disco cheio,
 // arquivo em uso) devolve "busy": o .msv fica guardado e dá para tentar de novo.
 async function openAll(partitionsDir, vaultDir, key, log = () => {}) {
   await fsp.mkdir(partitionsDir, { recursive: true });
@@ -211,6 +287,7 @@ async function openAll(partitionsDir, vaultDir, key, log = () => {}) {
   for (const f of await fsp.readdir(partitionsDir).catch(() => [])) {
     if (f.endsWith('.abrindo')) await fsp.rm(path.join(partitionsDir, f), { recursive: true, force: true }).catch(() => {});
   }
+  const state = readState(vaultDir);
   let opened = 0;
   const failed = [];
   for (const f of files) {
@@ -219,7 +296,11 @@ async function openAll(partitionsDir, vaultDir, key, log = () => {}) {
     if (!NAME_RE.test(name)) continue;
     const file = path.join(vaultDir, f);
     const dest = path.join(partitionsDir, name);
-    if (fs.existsSync(dest)) { await fsp.rm(file, { force: true }); continue; }
+    if (fs.existsSync(dest)) {
+      if (!isStray(state, vaultDir, name)) { await fsp.rm(file, { force: true }); continue; }
+      log('sobra de cache descartada', name);
+      try { await fsp.rm(dest, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { return { opened, failed, busy: e.code || 'EBUSY' }; }
+    }
     for (let attempt = 1; ; attempt++) {
       try {
         await unsealFile(file, dest, key);
@@ -238,7 +319,13 @@ async function openAll(partitionsDir, vaultDir, key, log = () => {}) {
       }
     }
   }
+  markOpen(vaultDir);
   return { opened, failed };
 }
 
-module.exports = { sealAllSync, openAll, checkValue, NAME_RE };
+// Ficou alguma pasta aberta no disco? (o app não conseguiu trancar na última vez)
+function hasOpen(partitionsDir) {
+  try { return fs.readdirSync(partitionsDir).some((n) => NAME_RE.test(n) || n.endsWith(TRASH)); } catch { return false; }
+}
+
+module.exports = { sealAllSync, openAll, sweepStray, markOpen, clearState, checkValue, publicKeyOf, hasOpen, NAME_RE };

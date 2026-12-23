@@ -26,6 +26,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # o último número da versão tem no máximo um dígito (1.13.9 -> 1.14.0)
+      - run: node tools/versao.js
       # instala exatamente as versões do package-lock.json (as mesmas que foram testadas)
       - run: npm ci
       - run: npx electron-builder --win nsis portable --x64 --publish never

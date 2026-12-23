@@ -15,7 +15,7 @@ Todas as suas redes sociais em um só app para Windows, com abas no estilo naveg
   - Página: abrir a aba em nova janela, mini janela sempre no topo, silenciar, captura de tela, zoom e inspecionar.
 - **Notificações** das redes. Clicar numa notificação abre a aba certa.
 - **Reprodução em segundo plano por rede**: YouTube, Twitch e Kick continuam tocando ao trocar de aba/minimizar; as outras pausam (configurável por rede).
-- **Segurança**: cookies, configurações e log criptografados (DPAPI do Windows), cofre opcional que criptografa os dados das redes com o PIN, câmera/microfone/tela só com permissão, chaves de acesso (passkeys) bloqueadas por padrão.
+- **Segurança**: cookies, configurações e log criptografados (DPAPI do Windows), cofre opcional que criptografa os dados das redes com o PIN (inclusive quando o Windows desliga), câmera/microfone/tela só com permissão, chaves de acesso (passkeys) bloqueadas por padrão.
 - **PIN obrigatório** para as Configurações, bloqueio do app, **modo disfarce** e opção de apagar tudo após 15 PINs errados.
 - **Bloqueador de anúncios** com as listas do uBlock Origin (com exceção para links de afiliados) e **backup** protegido por senha.
 - **Atualizações**: verifica as Releases do GitHub ao abrir e a cada 6 horas, baixa a nova versão e reinicia já atualizado (portable ou instalador).
