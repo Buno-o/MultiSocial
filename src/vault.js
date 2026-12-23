@@ -117,6 +117,43 @@ function sealDirSync(src, out, key) {
   fs.renameSync(tmp, out);
 }
 
+// Estado do cofre no disco, para nunca ter que adivinhar qual lado é o mais novo:
+//   { aberto: true, selados: [nomes já trancados nesta passada] }  dados em uso nas pastas abertas
+//   { aberto: false }                                              tudo trancado
+// Sem isso, uma pasta recriada por um processo do navegador que ainda estava terminando (só com
+// cache dentro) parecia mais nova que o cofre, e os logins trancados eram descartados.
+const stateFile = (vaultDir) => path.join(vaultDir, 'estado.json');
+function readState(vaultDir) {
+  try { const s = JSON.parse(fs.readFileSync(stateFile(vaultDir), 'utf8')); return { aberto: s.aberto !== false, selados: Array.isArray(s.selados) ? s.selados.map(String) : [] }; } catch { return null; }
+}
+function writeState(vaultDir, s) {
+  const f = stateFile(vaultDir);
+  const fd = fs.openSync(f + '.tmp', 'w');
+  try { writeAll(fd, Buffer.from(JSON.stringify(s))); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(f + '.tmp', f);
+}
+function markOpen(vaultDir) { fs.mkdirSync(vaultDir, { recursive: true }); writeState(vaultDir, { aberto: true, selados: [] }); }
+function clearState(vaultDir) { fs.rmSync(stateFile(vaultDir), { force: true }); }
+// a pasta aberta é só sobra de cache? (o que vale é o .msv já trancado)
+function isStray(state, vaultDir, name) {
+  return !!state && (state.aberto === false || state.selados.includes(name)) && fs.existsSync(path.join(vaultDir, name + '.msv'));
+}
+function trashDir(src) {
+  const trash = src + TRASH;
+  fs.rmSync(trash, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  fs.renameSync(src, trash);
+}
+// Depois de trancar: joga fora pastas recriadas por processos que ainda estavam terminando
+function sweepStray(partitionsDir, vaultDir, log = () => {}) {
+  const state = readState(vaultDir);
+  let names = [];
+  try { names = fs.readdirSync(partitionsDir).filter((n) => NAME_RE.test(n)); } catch { return 0; }
+  let n = 0;
+  for (const name of names) if (isStray(state, vaultDir, name)) { trashDir(path.join(partitionsDir, name)); n++; log('sobra de cache descartada', name); }
+  cleanTrashSync(partitionsDir, vaultDir);
+  return n;
+}
+
 // Sela todas as pastas de dados das redes. Só apaga a pasta aberta depois que o .msv foi
 // gravado por inteiro. Antes de apagar, a pasta muda de nome de uma vez só: se a exclusão parar no
 // meio (arquivo em uso, PC desligado), uma pasta pela metade nunca é confundida com os dados
@@ -126,16 +163,18 @@ function sealAllSync(partitionsDir, vaultDir, key, log = () => {}) {
   let names = [];
   try { names = fs.readdirSync(partitionsDir).filter((n) => NAME_RE.test(n)); } catch { return 0; }
   let done = 0;
+  const state = readState(vaultDir) || { aberto: true, selados: [] };
   for (const name of names) {
     const src = path.join(partitionsDir, name);
     try { if (!fs.statSync(src).isDirectory()) continue; } catch { continue; }
+    if (isStray(state, vaultDir, name)) { trashDir(src); continue; } // já trancada: isto é sobra
     sealDirSync(src, path.join(vaultDir, name + '.msv'), key);
-    const trash = src + TRASH;
-    fs.rmSync(trash, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    fs.renameSync(src, trash);
+    trashDir(src);
+    if (state.aberto) { state.selados.push(name); writeState(vaultDir, state); }
     done++;
     log('selado', name);
   }
+  writeState(vaultDir, { aberto: false });
   cleanTrashSync(partitionsDir, vaultDir); // se algo ainda estiver em uso, dá erro e quem chamou tenta de novo
   return done;
 }
@@ -236,8 +275,8 @@ async function unsealFile(file, dest, key) {
   await fsp.rename(tmp, dest);
 }
 
-// Abre todos os .msv para a pasta Partitions. Se a pasta aberta já existir (o app fechou sem
-// selar), ela é a mais nova: o .msv antigo é descartado. Falha passageira do sistema (disco cheio,
+// Abre todos os .msv para a pasta Partitions. Se a pasta aberta já existir, o estado do cofre diz
+// qual vale: o app fechou sem selar (vale a pasta) ou é sobra de cache (vale o .msv). Falha passageira do sistema (disco cheio,
 // arquivo em uso) devolve "busy": o .msv fica guardado e dá para tentar de novo.
 async function openAll(partitionsDir, vaultDir, key, log = () => {}) {
   await fsp.mkdir(partitionsDir, { recursive: true });
@@ -248,6 +287,7 @@ async function openAll(partitionsDir, vaultDir, key, log = () => {}) {
   for (const f of await fsp.readdir(partitionsDir).catch(() => [])) {
     if (f.endsWith('.abrindo')) await fsp.rm(path.join(partitionsDir, f), { recursive: true, force: true }).catch(() => {});
   }
+  const state = readState(vaultDir);
   let opened = 0;
   const failed = [];
   for (const f of files) {
@@ -256,7 +296,11 @@ async function openAll(partitionsDir, vaultDir, key, log = () => {}) {
     if (!NAME_RE.test(name)) continue;
     const file = path.join(vaultDir, f);
     const dest = path.join(partitionsDir, name);
-    if (fs.existsSync(dest)) { await fsp.rm(file, { force: true }); continue; }
+    if (fs.existsSync(dest)) {
+      if (!isStray(state, vaultDir, name)) { await fsp.rm(file, { force: true }); continue; }
+      log('sobra de cache descartada', name);
+      try { await fsp.rm(dest, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { return { opened, failed, busy: e.code || 'EBUSY' }; }
+    }
     for (let attempt = 1; ; attempt++) {
       try {
         await unsealFile(file, dest, key);
@@ -275,6 +319,7 @@ async function openAll(partitionsDir, vaultDir, key, log = () => {}) {
       }
     }
   }
+  markOpen(vaultDir);
   return { opened, failed };
 }
 
@@ -283,4 +328,4 @@ function hasOpen(partitionsDir) {
   try { return fs.readdirSync(partitionsDir).some((n) => NAME_RE.test(n) || n.endsWith(TRASH)); } catch { return false; }
 }
 
-module.exports = { sealAllSync, openAll, checkValue, publicKeyOf, hasOpen, NAME_RE };
+module.exports = { sealAllSync, openAll, sweepStray, markOpen, clearState, checkValue, publicKeyOf, hasOpen, NAME_RE };

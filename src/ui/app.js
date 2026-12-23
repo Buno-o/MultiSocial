@@ -828,7 +828,7 @@ function vaultModal() {
   const on = !config.vaultOn;
   const back = el('div', 'modal-back');
   back.innerHTML = `<form class="modal"><h3>${on ? 'Ativar o cofre' : 'Desativar o cofre'}</h3>
-    <p class="modal-text">${on ? 'Os dados das redes serão criptografados com o seu PIN sempre que o app fechar. <b>Se esquecer o PIN, não há como recuperar os logins</b> (só começar do zero).' : 'Os dados das redes voltam a ficar sem a criptografia do PIN.'}</p>
+    <p class="modal-text">${on ? 'Os dados das redes serão criptografados com o seu PIN sempre que o app fechar, inclusive quando o Windows desligar. <b>Se esquecer o PIN, não há como recuperar os logins</b> (só começar do zero).' : 'Os dados das redes voltam a ficar sem a criptografia do PIN.'}</p>
     <div class="custom-fields"><input type="password" name="cur" inputmode="numeric" maxlength="8" placeholder="Digite seu PIN" autocomplete="off" required></div>
     <small class="error"></small><div class="actions"><button type="button" class="btn" data-cancel>Cancelar</button><button class="btn ${on ? 'primary' : 'danger'}">${on ? 'Ativar' : 'Desativar'}</button></div></form>`;
   document.body.appendChild(back);

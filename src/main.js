@@ -791,6 +791,7 @@ function portableExePath() {
 async function syncFastCopy() {
   if (!process.env.PORTABLE_EXECUTABLE_FILE || !FAST_DIR || !app.isPackaged) return;
   if (fastCopyReady()) { applyTaskbarIdentity(); return; }
+  await waitSealHelper(); // o guardião da versão anterior pode estar trancando o cofre e roda desta pasta
   const src = path.dirname(process.execPath);
   const tmpDir = FAST_DIR + '.novo';
   try {
@@ -2441,7 +2442,18 @@ async function installUpdate(asset, portable) {
     ].join('\r\n'), 'utf8');
     spawn('cmd.exe', ['/c', script], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
   } else {
-    spawn(file, [], { detached: true, stdio: 'ignore' }).unref();
+    // o instalador fecharia à força o guardião se ele ainda estivesse trancando o cofre: espera terminar
+    const script = path.join(dir, 'instalar.cmd');
+    fs.writeFileSync(script, [
+      '@echo off', 'chcp 65001 >nul',
+      `set "P=${process.pid}"`, `set "L=${batEsc(SEAL_LOCK)}"`,
+      'set /a n=0', ':w', 'set /a n+=1',
+      'tasklist /FI "PID eq %P%" 2>nul | find "%P%" >nul && if %n% lss 60 (timeout /t 1 /nobreak >nul & goto w)',
+      'set /a n=0', ':s', 'set /a n+=1',
+      'if exist "%L%" if %n% lss 120 (timeout /t 1 /nobreak >nul & goto s)',
+      `start "" "${batEsc(file)}"`, 'del "%~f0"'
+    ].join('\r\n'), 'utf8');
+    spawn('cmd.exe', ['/c', script], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
   }
   quitApp();
 }
@@ -2834,6 +2846,7 @@ function enableVault(pin) {
   store.set('vault', wrapVaultKey(vaultKey, pin));
   store.saveNow();
   writeVaultCheck();
+  try { vault.markOpen(VAULT_DIR); } catch (e) { log('cofre: estado não gravado', String(e)); }
   startGuardian();
   log('cofre ativado');
   sendConfig();
@@ -2843,6 +2856,7 @@ function disableVault() {
   stopGuardian();
   store.set('vault', null);
   vaultKey = null;
+  try { vault.clearState(VAULT_DIR); } catch {}
   for (const f of ['chave.check', 'publica.key']) { try { fs.rmSync(path.join(VAULT_DIR, f), { force: true }); } catch {} }
   store.saveNow();
   log('cofre desativado');

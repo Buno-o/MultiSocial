@@ -49,7 +49,7 @@ function guard() {
     started = true;
     if (!key) return end(3);
     try { fs.writeFileSync(LOCK, String(process.pid)); } catch {}
-    const job = { dir, ppid, key };
+    const job = { dir, ppid, key, fast: asked };
     // em outra linha de execução, para esta continuar respondendo ao Windows
     try {
       const wk = new Worker(path.join(__dirname, 'vault-seal.js'), { workerData: { msVaultSeal: job } });
