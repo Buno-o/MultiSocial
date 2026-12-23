@@ -2947,7 +2947,7 @@ function onSessionEnd(e) {
   // O Windows pergunta aos dois quase ao mesmo tempo e espera por quem responder primeiro. Tem que
   // ser o guardião: se fosse o app, o Windows desligaria assim que ele fechasse, com o guardião no
   // meio do trabalho. Então o app só responde depois dele (no máximo 1,5 s).
-  if (guardian && !process.env.MS_NOWAIT) {
+  if (guardian) {
     const flag = path.join(VAULT_DIR, 'desligando');
     const nap = new Int32Array(new SharedArrayBuffer(4));
     for (let i = 0; i < 75 && !fs.existsSync(flag); i++) Atomics.wait(nap, 0, 0, 20);

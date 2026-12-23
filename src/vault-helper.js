@@ -80,8 +80,6 @@ function guard() {
     w = new BaseWindow({ width: 420, height: 90, show: false, frame: false, resizable: false, center: true, skipTaskbar: true, title: 'MultiSocial: trancando seus dados (alguns segundos)', backgroundColor: '#050606' });
     w.on('close', (e) => { if (!done) e.preventDefault(); });
     w.on('query-session-end', (e) => {
-      if (process.env.MS_GD && !asked) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
-      note('guardião: pergunta; pronto', done);
       if (done) return;
       e.preventDefault(); // "espere": só até terminar de trancar
       if (!asked) { asked = true; note('desligamento: segurando o Windows até trancar os dados'); try { w.showInactive(); } catch {} }
