@@ -2,55 +2,69 @@
 // O app principal não consegue criptografar as próprias pastas enquanto está aberto (o
 // navegador embutido mantém os arquivos em uso), então ele abre este auxiliar, passa a chave
 // pela entrada padrão (nunca por linha de comando nem por arquivo) e fecha. O auxiliar espera o
-// app terminar, sela as pastas e sai. Não abre janelas nem usa a pasta de dados do app.
-const { app } = require('electron');
+// app terminar, sela as pastas e sai. Não usa a pasta de dados do app.
+//
+//  --ms-vault-seal                 fechamento normal: sem janela
+//  --ms-vault-seal --desligando    o Windows está desligando: mostra uma janelinha e segura o
+//                                  desligamento pelos segundos necessários para trancar tudo
+//  --ms-vault-seal --sobras        pastas que ficaram abertas (faltou luz): tranca com a chave pública
+const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const vault = require('./vault');
+const { Worker } = require('worker_threads');
+const { run } = require('./vault-seal');
 
 const arg = (k) => { const a = process.argv.find((x) => x.startsWith(`--${k}=`)); return a ? a.slice(k.length + 3) : ''; };
+const has = (k) => process.argv.includes(`--${k}`);
 const dir = arg('dir');
-const ppid = parseInt(arg('ppid'), 10);
+const ppid = parseInt(arg('ppid'), 10) || 0;
 try { app.setPath('userData', path.join(os.tmpdir(), 'MultiSocial-cofre')); } catch {}
 try { app.disableHardwareAcceleration(); } catch {}
 
 const VAULT_DIR = path.join(dir, 'Vault');
 const LOCK = path.join(VAULT_DIR, 'selando.lock');
-const logFile = path.join(VAULT_DIR, 'cofre.log');
-try { if (fs.statSync(logFile).size > 256 * 1024) fs.renameSync(logFile, logFile + '.antigo'); } catch {}
-const log = (...a) => { try { fs.appendFileSync(logFile, `[${new Date().toISOString()}] ${a.join(' ')}\n`); } catch {} };
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-
-function main() {
-  if (!dir || !path.isAbsolute(dir) || !fs.existsSync(VAULT_DIR)) return 2;
-  let key;
-  try { key = Buffer.from(fs.readFileSync(0, 'utf8').trim(), 'hex'); } catch { return 3; }
-  if (key.length !== 32) return 3;
-  let check = '';
-  try { check = fs.readFileSync(path.join(VAULT_DIR, 'chave.check'), 'utf8').trim(); } catch {}
-  if (check !== vault.checkValue(key)) { log('chave não confere; nada foi selado'); return 4; }
-  // espera o MultiSocial fechar de verdade
-  for (let i = 0; ppid && alive(ppid) && i < 600; i++) sleep(200);
-  // ainda aberto depois de 2 min: selar agora apagaria dados em uso. Deixa como está; na próxima
-  // abertura as pastas abertas continuam valendo e são seladas ao fechar.
-  if (ppid && alive(ppid)) { log('o app não fechou; nada foi selado'); return 6; }
-  // os processos do navegador podem segurar arquivos por mais alguns segundos
-  for (let attempt = 1; attempt <= 40; attempt++) {
-    try {
-      const n = vault.sealAllSync(path.join(dir, 'Partitions'), VAULT_DIR, key, log);
-      log('cofre selado:', n, 'pasta(s)');
-      return 0;
-    } catch (e) {
-      if (!['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY'].includes(e.code) || attempt === 40) { log('falha ao selar', String(e && e.message || e)); return 5; }
-      sleep(1500);
-    }
-  }
-  return 5;
+const READY = path.join(VAULT_DIR, 'desligando.pronto');
+function finish(code) {
+  try { const cur = fs.readFileSync(LOCK, 'utf8').trim(); if (cur === String(process.pid)) fs.rmSync(LOCK, { force: true }); } catch {}
+  try { fs.rmSync(READY, { force: true }); } catch {}
+  process.exit(code);
 }
 
-let code = 1;
-try { code = main(); } catch (e) { log('erro', String(e && e.stack || e)); }
-try { const cur = fs.readFileSync(LOCK, 'utf8').trim(); if (cur === String(process.pid)) fs.rmSync(LOCK, { force: true }); } catch {}
-process.exit(code);
+let job = null;
+if (dir && path.isAbsolute(dir) && fs.existsSync(VAULT_DIR)) {
+  try {
+    if (has('sobras')) job = { dir, pub: fs.readFileSync(path.join(VAULT_DIR, 'publica.key'), 'utf8').trim() };
+    else job = { dir, ppid, key: fs.readFileSync(0, 'utf8').trim() };
+  } catch {}
+}
+
+if (!job) finish(2);
+else if (!has('desligando')) {
+  let code = 1;
+  try { code = run(job); } catch {}
+  finish(code);
+} else {
+  let done = false;
+  app.on('window-all-closed', () => {});
+  app.whenReady().then(() => {
+    const w = new BrowserWindow({
+      width: 440, height: 150, frame: false, resizable: false, minimizable: false, alwaysOnTop: true, center: true,
+      title: 'MultiSocial: trancando seus dados (alguns segundos)', backgroundColor: '#050606',
+      webPreferences: { sandbox: true, contextIsolation: true, javascript: false }
+    });
+    w.on('page-title-updated', (e) => e.preventDefault());
+    w.on('close', (e) => { if (!done) e.preventDefault(); });
+    // segura o desligamento só enquanto estiver trancando
+    w.on('query-session-end', (e) => { if (!done) e.preventDefault(); });
+    w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<meta charset="utf-8"><body style="margin:0;height:100vh;display:grid;place-content:center;text-align:center;background:#050606;color:#e8ecef;font:15px Segoe UI,sans-serif"><b style="font-size:17px">Trancando seus dados…</b><p style="color:#8a929c;margin:8px 0 0">O computador desliga em seguida, em alguns segundos.</p>'));
+    try { fs.writeFileSync(READY, String(process.pid)); } catch {}
+    const end = (code) => { if (done) return; done = true; finish(code); };
+    try {
+      const wk = new Worker(path.join(__dirname, 'vault-seal.js'), { workerData: { msVaultSeal: job } });
+      wk.on('message', end);
+      wk.on('error', () => end(1));
+      wk.on('exit', () => end(1));
+    } catch { let c = 1; try { c = run(job); } catch {} end(c); }
+  });
+}

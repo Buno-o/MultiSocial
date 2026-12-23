@@ -1,0 +1,26 @@
+// roda dentro do app (na sessão do usuário de teste)
+const fs = require('fs'), path = require('path'), http = require('http'), cp = require('child_process'), crypto = require('crypto');
+const { app, dialog } = require('electron');
+const T = 'C:\\t'; const L = (...a) => fs.appendFileSync(T + '\\app.log', `[${new Date().toISOString()}] ${a.join(' ')}\n`);
+const x = global.__x; const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+dialog.showMessageBox = async (...a) => { L('CAIXA', a[a.length - 1].message); return { response: 1 }; };
+process.on('uncaughtException', (e) => L('EX', e.stack)); process.on('unhandledRejection', (e) => L('RJ', e && e.stack || e));
+http.createServer((q, s) => { s.writeHead(200, { 'Content-Type': 'text/html' }); s.end('x'); }).listen(8796);
+app.whenReady().then(async () => {
+  try {
+    await sl(4000); L('app aberto', app.getPath('userData'), process.execPath, 'sessão', process.env.SESSIONNAME);
+    x("setPin")('', '1234'); L('cofre', JSON.stringify(x("enableVault")('1234')));
+    fs.writeFileSync(T + '\\key.txt', x('vaultKey').toString('hex'));
+    x("store").set('custom', [{ id: 'custom-a', name: 'A', url: 'http://localhost:8796/a', color: ['#111111', '#222222'], glyph: 'a' }]);
+    const t = x("createServiceTab")('custom-a'); await sl(2500);
+    await t.view.webContents.executeJavaScript(`localStorage.login='sim';document.cookie='c=1;max-age=99999'`);
+    const d = path.join(app.getPath('userData'), 'Partitions', 'ms-custom-a', 'Peso'); fs.mkdirSync(d, { recursive: true });
+    for (let i = 0; i < 5; i++) fs.writeFileSync(path.join(d, 'g' + i), crypto.randomBytes(100 * 1024 * 1024));
+    for (let i = 0; i < 2500; i++) fs.writeFileSync(path.join(d, 'p' + i), crypto.randomBytes(9000));
+    await sl(6000);
+    x("win").on('query-session-end', (e) => L('query-session-end', JSON.stringify(e.reasons))); x("win").on('session-end', (e) => L('session-end', JSON.stringify(e.reasons)));
+    process.on('exit', () => L('app saiu'));
+    L('pronto; pedindo para sair da conta'); fs.writeFileSync(T + '\\PRONTO', '1'); await sl(500);
+    cp.spawn('shutdown.exe', ['/l'], { detached: true, stdio: 'ignore' });
+  } catch (e) { L('ERRO', e.stack); }
+});
