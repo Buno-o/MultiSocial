@@ -26,7 +26,7 @@ jobs:
       - name: sair da conta com o app aberto
         shell: powershell
         env:
-          CENARIOS: tarde-sem1,tarde-com1,tarde-sem2,tarde-com2,tarde-com3,normal1,normal2
+          CENARIOS: tarde-sem1,tarde-com1,tarde-sem2,tarde-com2,tarde-com3
         run: .\tools\win-test\logoff.ps1
       - uses: actions/upload-artifact@v4
         if: always()

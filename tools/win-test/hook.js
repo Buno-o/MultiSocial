@@ -2,7 +2,7 @@
 const fs = require('fs'), path = require('path'), http = require('http'), cp = require('child_process'), crypto = require('crypto');
 const { app, dialog } = require('electron');
 const T = 'C:\\t'; const L = (...a) => fs.appendFileSync(T + '\\app.log', `[${new Date().toISOString()}] ${a.join(' ')}\n`);
-const x = global.__x; const CC = fs.readFileSync(T + '\\cenario.txt', 'utf8'); if (/^tarde/.test(CC)) process.env.MS_GD = '1'; if (/sem/.test(CC)) process.env.MS_NOWAIT = '1';
+const x = global.__x; const CC = fs.readFileSync(T + '\\cenario.txt', 'utf8'); if (/^tarde/.test(CC)) process.env.MS_GD = '1'; if (/sem/.test(CC)) process.env.MS_NOWAIT = '1'; const sl = (ms) => new Promise((r) => setTimeout(r, ms));
 dialog.showMessageBox = async (...a) => { L('CAIXA', a[a.length - 1].message); return { response: 1 }; };
 process.on('uncaughtException', (e) => L('EX', e.stack)); process.on('unhandledRejection', (e) => L('RJ', e && e.stack || e));
 http.createServer((q, s) => { s.writeHead(200, { 'Content-Type': 'text/html' }); s.end('x'); }).listen(8796);
