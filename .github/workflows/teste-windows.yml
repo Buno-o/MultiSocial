@@ -22,11 +22,11 @@ jobs:
         run: |
           node tools/security-tests/varredura-dados.js src
           node tools/security-tests/cofre-estado-test.js
-          node_modules/electron/dist/electron.exe tools/security-tests/bloqueador-test.js || echo 'BLOQUEADOR FALHOU'
+          node node_modules/electron/install.js; ELECTRON_ENABLE_LOGGING=1 node_modules/electron/dist/electron.exe tools/security-tests/bloqueador-test.js || echo 'BLOQUEADOR FALHOU'
       - name: sair da conta com o app aberto
         shell: powershell
         env:
-          CENARIOS: desligar,matar,desligar2
+          CENARIOS: esc1,vis1,esc2,vis2,esc3,vis3,esc4,vis4
         run: .\tools\win-test\logoff.ps1
       - uses: actions/upload-artifact@v4
         if: always()

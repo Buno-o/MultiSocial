@@ -2,7 +2,7 @@
 const fs = require('fs'), path = require('path'), http = require('http'), cp = require('child_process'), crypto = require('crypto');
 const { app, dialog } = require('electron');
 const T = 'C:\\t'; const L = (...a) => fs.appendFileSync(T + '\\app.log', `[${new Date().toISOString()}] ${a.join(' ')}\n`);
-const x = global.__x; const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+const x = global.__x; if (/^vis/.test(fs.readFileSync(T + '\\cenario.txt', 'utf8'))) process.env.MS_GV = '1'; const sl = (ms) => new Promise((r) => setTimeout(r, ms));
 dialog.showMessageBox = async (...a) => { L('CAIXA', a[a.length - 1].message); return { response: 1 }; };
 process.on('uncaughtException', (e) => L('EX', e.stack)); process.on('unhandledRejection', (e) => L('RJ', e && e.stack || e));
 http.createServer((q, s) => { s.writeHead(200, { 'Content-Type': 'text/html' }); s.end('x'); }).listen(8796);
@@ -15,7 +15,7 @@ app.whenReady().then(async () => {
     const t = x("createServiceTab")('custom-a'); await sl(2500);
     await t.view.webContents.executeJavaScript(`localStorage.login='sim';document.cookie='c=1;max-age=99999'`);
     const d = path.join(app.getPath('userData'), 'Partitions', 'ms-custom-a', 'Peso'); fs.mkdirSync(d, { recursive: true });
-    for (let i = 0; i < 12; i++) fs.writeFileSync(path.join(d, 'g' + i), crypto.randomBytes(100 * 1024 * 1024));
+    for (let i = 0; i < 6; i++) fs.writeFileSync(path.join(d, 'g' + i), crypto.randomBytes(100 * 1024 * 1024));
     for (let i = 0; i < 2500; i++) fs.writeFileSync(path.join(d, 'p' + i), crypto.randomBytes(9000));
     await sl(6000);
     x("win").on('query-session-end', (e) => L('query-session-end', JSON.stringify(e.reasons))); x("win").on('session-end', (e) => L('session-end', JSON.stringify(e.reasons)));

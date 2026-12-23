@@ -76,8 +76,11 @@ function guard() {
   app.whenReady().then(() => {
     // janela escondida: é por ela que o Windows avisa que vai desligar
     w = new BaseWindow({ width: 420, height: 90, show: false, frame: false, resizable: false, center: true, skipTaskbar: true, title: 'MultiSocial: trancando seus dados (alguns segundos)', backgroundColor: '#050606' });
+    if (process.env.MS_GV === '1') { try { w.setOpacity(0); w.setPosition(-3000, -3000); w.setIgnoreMouseEvents(true); w.showInactive(); } catch (e) { note('ERRO', e.message); } }
+    w.on('session-end', (e) => note('guardião: session-end', JSON.stringify(e.reasons), 'visível', w.isVisible()));
     w.on('close', (e) => { if (!done) e.preventDefault(); });
     w.on('query-session-end', (e) => {
+      note('guardião: pergunta; visível', w.isVisible(), 'pronto', done);
       if (done) return;
       e.preventDefault(); // "espere": só até terminar de trancar
       if (!asked) { asked = true; note('desligamento: segurando o Windows até trancar os dados'); try { w.showInactive(); } catch {} }
