@@ -19,25 +19,29 @@ New-Item -Force 'HKCU:\Software\Microsoft\Terminal Server Client' | Out-Null
 Set-ItemProperty 'HKCU:\Software\Microsoft\Terminal Server Client' AuthenticationLevelOverride 0 -Type DWord
 Set-ItemProperty 'HKCU:\Software\Microsoft\Terminal Server Client' RdpLaunchConsentAccepted 1 -Type DWord
 cmdkey /generic:TERMSRV/127.0.0.2 /user:tester /pass:$pw
-"--- sessões antes"; quser
-$m = Start-Process mstsc -ArgumentList '/v:127.0.0.2 /w:1024 /h:700' -PassThru
-for($i=0;$i -lt 60;$i++){ Start-Sleep 3; if(Test-Path C:\t\app.log){break} }
-"--- sessões depois"; quser
+
+'Add-Type -Namespace W -Name U -MemberDefinition ''[DllImport("user32.dll",SetLastError=true)] public static extern bool ExitWindowsEx(uint f, uint r);''; $r=[W.U]::ExitWindowsEx(0,0); Add-Content C:\t\app.log "ExitWindowsEx $r $(Get-Date -Format o)"' | Set-Content C:\t\sair.ps1
+New-Item -ItemType Directory -Force C:\t\nm | Out-Null; Push-Location C:\t\nm; npm init -y | Out-Null; npm i koffi 2>&1 | Select -Last 2; Pop-Location
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-function Shot($n){ try{ $b=[Windows.Forms.SystemInformation]::VirtualScreen; $bm=New-Object Drawing.Bitmap $b.Width,$b.Height; $g=[Drawing.Graphics]::FromImage($bm); $g.CopyFromScreen($b.Left,$b.Top,0,0,$bm.Size); $bm.Save("C:\t\$n.png") }catch{"captura falhou: $_"} }
-Shot 'tela0'
-for($i=0;$i -lt 60;$i++){ if(Test-Path C:\t\PRONTO){break}; Start-Sleep 2 }
-"PRONTO: $(Test-Path C:\t\PRONTO)"
-$t0=Get-Date; $gone=$false
-for($i=0;$i -lt 90;$i++){ $s=(quser 2>$null | Select-String tester); if(-not $s){$gone=$true;break}; if($i -in 2,5,9,15){Shot "tela$i"}; Start-Sleep 1 }
-"sessão encerrada: $gone em $([int]((Get-Date)-$t0).TotalSeconds) s"
-Start-Sleep 3
-"--- processos do app"; Get-Process MultiSocial -ErrorAction SilentlyContinue | Select Id,SessionId,StartTime | ft
-$u=(Get-ChildItem C:\Users -Directory | ?{$_.Name -like 'tester*'} | select -First 1).FullName+'\AppData\Roaming\MultiSocial'
-"--- $u"
-"abertas:"; Get-ChildItem $u\Partitions -ErrorAction SilentlyContinue | select -Expand Name
-"cofre:"; Get-ChildItem $u\Vault -ErrorAction SilentlyContinue | %{ "$($_.Name) $($_.Length)" }
-"--- app.log"; Get-Content C:\t\app.log
-"--- cofre.log"; Get-Content $u\Vault\cofre.log -ErrorAction SilentlyContinue
-"--- eventos"; Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=(Get-Date).AddMinutes(-15);Level=2} -MaxEvents 8 -ErrorAction SilentlyContinue | %{ $_.TimeCreated.ToString('HH:mm:ss')+' '+$_.ProviderName+' '+($_.Message -replace '\s+',' ').Substring(0,[Math]::Min(220,$_.Message.Length)) }
-node tools\win-test\confere.js "$u"
+function Shot($n){ try{ $b=[Windows.Forms.SystemInformation]::VirtualScreen; $bm=New-Object Drawing.Bitmap $b.Width,$b.Height; $g=[Drawing.Graphics]::FromImage($bm); $g.CopyFromScreen($b.Left,$b.Top,0,0,$bm.Size); $bm.Save("C:\t\$n.png") }catch{} }
+$prof={ (Get-ChildItem C:\Users -Directory | ?{$_.Name -like 'tester*'} | select -First 1).FullName+'\AppData\Roaming\MultiSocial' }
+foreach($c in $env:CENARIOS.Split(',')){
+  "`n================ CENARIO $c"
+  Remove-Item C:\t\app.log,C:\t\PRONTO,C:\t\key.txt,C:\t\abre -Recurse -Force -ErrorAction SilentlyContinue
+  if(Get-ChildItem C:\Users -Directory | ?{$_.Name -like 'tester*'}){ Remove-Item (& $prof) -Recurse -Force -ErrorAction SilentlyContinue }
+  $c | Set-Content -Encoding ascii C:\t\cenario.txt
+  $m = Start-Process mstsc -ArgumentList '/v:127.0.0.2 /w:1024 /h:700' -PassThru
+  for($i=0;$i -lt 40;$i++){ Start-Sleep 3; if(Test-Path C:\t\app.log){break} }
+  for($i=0;$i -lt 60;$i++){ if(Test-Path C:\t\PRONTO){break}; Start-Sleep 2 }
+  $t0=Get-Date; $gone=$false
+  for($i=0;$i -lt 75;$i++){ $s=(quser 2>$null | Select-String tester); if(-not $s){$gone=$true;break}; if($i -in 3,7,12,30){Shot "$c-$i"}; Start-Sleep 1 }
+  "sessao encerrada: $gone em $([int]((Get-Date)-$t0).TotalSeconds) s"
+  if(-not $gone){ $id=((quser | Select-String tester) -split '\s+' | ?{$_ -match '^\d+$'} | select -First 1); logoff $id; Start-Sleep 6 }
+  Start-Sleep 3; Stop-Process -Id $m.Id -Force -ErrorAction SilentlyContinue
+  $u=& $prof
+  "abertas: $((Get-ChildItem $u\Partitions -ErrorAction SilentlyContinue | select -Expand Name) -join ' ')"
+  "cofre: $((Get-ChildItem $u\Vault -ErrorAction SilentlyContinue | %{ "$($_.Name)=$($_.Length)" }) -join ' ')"
+  "--- app.log"; Get-Content C:\t\app.log
+  "--- cofre.log"; Get-Content $u\Vault\cofre.log -ErrorAction SilentlyContinue
+  node tools\win-test\confere.js "$u"
+}

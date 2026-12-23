@@ -21,6 +21,8 @@ jobs:
         run: node tools/security-tests/varredura-dados.js src
       - name: sair da conta com o app aberto
         shell: powershell
+        env:
+          CENARIOS: ewx,ewx-motivo,shutdownl-motivo
         run: .\tools\win-test\logoff.ps1
       - uses: actions/upload-artifact@v4
         if: always()

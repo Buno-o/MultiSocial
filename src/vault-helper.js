@@ -25,6 +25,7 @@ try { app.disableHardwareAcceleration(); } catch {}
 const VAULT_DIR = path.join(dir, 'Vault');
 const LOCK = path.join(VAULT_DIR, 'selando.lock');
 const READY = path.join(VAULT_DIR, 'desligando.pronto');
+const note = (...a) => { try { fs.appendFileSync(path.join(VAULT_DIR, 'cofre.log'), `[${new Date().toISOString()}] ${a.join(' ')}\n`); } catch {} };
 function finish(code) {
   try { const cur = fs.readFileSync(LOCK, 'utf8').trim(); if (cur === String(process.pid)) fs.rmSync(LOCK, { force: true }); } catch {}
   try { fs.rmSync(READY, { force: true }); } catch {}
@@ -56,9 +57,10 @@ else if (!has('desligando')) {
     w.on('page-title-updated', (e) => e.preventDefault());
     w.on('close', (e) => { if (!done) e.preventDefault(); });
     // segura o desligamento só enquanto estiver trancando
-    w.on('query-session-end', (e) => { if (!done) e.preventDefault(); });
+    w.on('query-session-end', (e) => { note('desligamento: o Windows perguntou ao auxiliar; segurando:', !done); if (!done) e.preventDefault(); });
     w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<meta charset="utf-8"><body style="margin:0;height:100vh;display:grid;place-content:center;text-align:center;background:#050606;color:#e8ecef;font:15px Segoe UI,sans-serif"><b style="font-size:17px">Trancando seus dados…</b><p style="color:#8a929c;margin:8px 0 0">O computador desliga em seguida, em alguns segundos.</p>'));
     try { fs.writeFileSync(READY, String(process.pid)); } catch {}
+    note('desligamento: auxiliar na tela');
     const end = (code) => { if (done) return; done = true; finish(code); };
     try {
       const wk = new Worker(path.join(__dirname, 'vault-seal.js'), { workerData: { msVaultSeal: job } });

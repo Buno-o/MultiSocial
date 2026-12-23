@@ -15,12 +15,19 @@ app.whenReady().then(async () => {
     const t = x("createServiceTab")('custom-a'); await sl(2500);
     await t.view.webContents.executeJavaScript(`localStorage.login='sim';document.cookie='c=1;max-age=99999'`);
     const d = path.join(app.getPath('userData'), 'Partitions', 'ms-custom-a', 'Peso'); fs.mkdirSync(d, { recursive: true });
-    for (let i = 0; i < 5; i++) fs.writeFileSync(path.join(d, 'g' + i), crypto.randomBytes(100 * 1024 * 1024));
+    for (let i = 0; i < 4; i++) fs.writeFileSync(path.join(d, 'g' + i), crypto.randomBytes(100 * 1024 * 1024));
     for (let i = 0; i < 2500; i++) fs.writeFileSync(path.join(d, 'p' + i), crypto.randomBytes(9000));
     await sl(6000);
     x("win").on('query-session-end', (e) => L('query-session-end', JSON.stringify(e.reasons))); x("win").on('session-end', (e) => L('session-end', JSON.stringify(e.reasons)));
+    const C = fs.readFileSync(T + '\\cenario.txt', 'utf8').trim(); L('cenário', C, 'visível', x("win").isVisible(), 'minimizada', x("win").isMinimized());
+    if (C.includes('motivo')) {
+      const koffi = require('C:\\t\\nm\\node_modules\\koffi'); const u32 = koffi.load('user32.dll');
+      const fn = u32.func('bool __stdcall ShutdownBlockReasonCreate(void *hWnd, str16 reason)');
+      const h = x("win").getNativeWindowHandle().readBigUInt64LE(0); L('motivo registrado', fn(h, 'Trancando seus dados'));
+    }
     process.on('exit', () => L('app saiu'));
     L('pronto; pedindo para sair da conta'); fs.writeFileSync(T + '\\PRONTO', '1'); await sl(500);
-    cp.spawn('shutdown.exe', ['/l'], { detached: true, stdio: 'ignore' });
+    if (C.includes('shutdownl')) cp.spawn('shutdown.exe', ['/l'], { detached: true, stdio: 'ignore' });
+    else cp.spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\t\\sair.ps1'], { detached: true, stdio: 'ignore', windowsHide: true });
   } catch (e) { L('ERRO', e.stack); }
 });
